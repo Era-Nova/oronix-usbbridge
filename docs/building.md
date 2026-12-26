@@ -86,4 +86,4 @@ make clean
 ## CI & Release Workflows
 
 - [`.github/workflows/ci.yml`](../.github/workflows/ci.yml): runs `./tools/check-arch.sh`, `make test`, `make test-cli`, and builds/verifies both release and debug APKs.
-- [`.github/workflows/release.yml`](../.github/workflows/release.yml): triggers on `v*` tags (`vX.Y.Z-rcN` as GitHub Pre-release, `vX.Y.Z` as Release), signs & verifies release + debug APKs + `.sha256`, extracts top-level `CHANGELOG.md` bullets, and prints the `"usbbridge"` `updates-v1.json` block in Actions Step Summary.
+- [`.github/workflows/release.yml`](../.github/workflows/release.yml): triggers on `v*` tags (`vX.Y.Z-rcN` as GitHub Pre-release, `vX.Y.Z` as Release), runs `tools/test_gen_release_manifest.py`, signs & verifies release + debug APKs + `.sha256`, attaches `release-manifest.json` (`tools/gen-release-manifest.py`), automatically publishes the single-commit orphan `release-meta` branch on stable tags (with anti-downgrade protection), extracts top-level `CHANGELOG.md` bullets, and prints the legacy `"usbbridge"` `updates-v1.json` fallback block in Actions Step Summary.

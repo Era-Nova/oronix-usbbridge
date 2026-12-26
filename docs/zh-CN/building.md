@@ -86,4 +86,4 @@ make clean
 ## CI 与发版工作流
 
 - [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)：执行 `./tools/check-arch.sh`、`make test`、`make test-cli`，并构建与校验正式版和调试版 APK。
-- [`.github/workflows/release.yml`](../../.github/workflows/release.yml)：响应 `v*` 标签（含 `-` 的 `vX.Y.Z-rcN` 自动发布为 Pre-release），构建签名正式版/调试版 APK 及 `.sha256`，自动提取 `CHANGELOG.md` 顶层摘要并在 Actions Step Summary 中输出 `updates-v1.json` 的 `"usbbridge"` 片段。
+- [`.github/workflows/release.yml`](../../.github/workflows/release.yml)：响应 `v*` 标签（含 `-` 的 `vX.Y.Z-rcN` 自动发布为 Pre-release），运行 `tools/test_gen_release_manifest.py`，构建签名正式版/调试版 APK 及 `.sha256`，生成并附带 `release-manifest.json`（`tools/gen-release-manifest.py`），正式标签自动带防降级校验推送单提交孤立分支 `release-meta`，自动提取 `CHANGELOG.md` 顶层摘要并在 Actions Step Summary 中输出旧版 `updates-v1.json` 兜底片段。

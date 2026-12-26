@@ -3,6 +3,22 @@
 All notable changes to **Oronix UsbBridge** (`today.honkai.oronix.usbbridge`) are documented in this file.
 Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag (publishing only top-level `- ...` summary bullets to GitHub Releases and Telegram while keeping indented `  - ...` details here).
 
+## Unreleased
+
+### 中文
+
+#### 优化改进
+- 发版流水线支持自动发布去中心化 `release-meta` 清单与防降级校验
+  - 新增纯 Python 标准库清单生成器 `tools/gen-release-manifest.py` 与单元测试 `tools/test_gen_release_manifest.py`，严格校验 Schema v1、官方组织 URL 白名单、`id`/`packageName`/`minHostVersionCode`（默认 `28`）与 SHA-256
+  - `.github/workflows/release.yml` 在每次发版附带 `release-manifest.json` 资产；正式版标签（不含 `-`）使用掩码环境变量鉴权与 `--check-downgrade-against` 防降级检查自动推送单提交孤立分支 `release-meta`，供 `Oronix >= 0.5.10` 单跳直读检查更新
+
+### English
+
+#### Improved
+- Auto-publish decentralized `release-meta` manifests with anti-downgrade guard in the release workflow
+  - Adds pure-stdlib `tools/gen-release-manifest.py` and offline `tools/test_gen_release_manifest.py` validating Schema v1, official org URL allowlists, `id`/`packageName`/`minHostVersionCode` (`28`), and release APK SHA-256
+  - Updates `.github/workflows/release.yml` to attach `release-manifest.json` on every release and automatically publish a single-commit orphan `release-meta` branch on stable tags (with masked env auth and `--check-downgrade-against` downgrade protection) for single-hop discovery in `Oronix >= 0.5.10`
+
 ## v1.0.0 (2026-12-26)
 
 ### 中文

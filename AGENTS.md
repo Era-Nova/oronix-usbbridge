@@ -34,7 +34,7 @@ All 5 static gates in `./tools/check-arch.sh` and all 7 binary gates in `tools/v
    - **Never** read, print, log, or commit `keystore.properties`, `*.jks`, or `~/.config/nix-config/secrets/`.
 7. **Changelog & Release workflow**:
    - Keep `CHANGELOG.md` entries in a strict 2-level bullet structure (`- Top-level summary` + indented `  - Details`); `.github/workflows/release.yml` extracts top-level bullets for release notes.
-   - Pre-releases use SemVer RC tags `vX.Y.Z-rcN` (`--prerelease`); formal `vX.Y.Z` releases publish signed release & debug APKs plus a ready-to-paste `"usbbridge"` snippet for `updates-v1.json`.
+   - Pre-releases use SemVer RC tags `vX.Y.Z-rcN` (`--prerelease`, attaching `release-manifest.json` without touching `release-meta`); formal `vX.Y.Z` releases publish signed release & debug APKs + `release-manifest.json`, automatically update the single-commit orphan `release-meta` branch (with anti-downgrade guard & masked `GITHUB_TOKEN` env auth) for `Oronix >= 0.5.10`, and print a legacy `"usbbridge"` snippet for `updates-v1.json`.
 
 ---
 
@@ -74,10 +74,12 @@ oronix-usbbridge/
 │   ├── check-arch.sh                             # 5-point static architecture, manifest & header hygiene gate
 │   ├── sign-apk.sh                               # Signing chain (env -> ./keystore.properties -> ../../wmdroid -> debug)
 │   ├── verify-apk.py                             # Pure-Python 7-point binary / DEX / opt-in / signer gate
+│   ├── gen-release-manifest.py                   # Schema v1 release-meta manifest generator & anti-downgrade guard
+│   ├── test_gen_release_manifest.py              # Offline unit tests for release-manifest.json generation
 │   └── check-contract-sync.sh                    # Byte-level diff check of 4 vendored Java contracts + jx_vusb_proto.h vs wmdroid
 ├── .github/
 │   ├── actions/setup-android/action.yml          # Composite JDK 21 + Android SDK (no NDK) setup
-│   └── workflows/{ci.yml,release.yml}            # CI + tagged RC/stable release w/ updates-v1.json "usbbridge" snippet
+│   └── workflows/{ci.yml,release.yml}            # CI + tagged RC/stable release w/ release-meta auto-publish
 └── docs/                                         # Bilingual security/protocol & building guides (EN + zh-CN)
 ```
 
@@ -98,6 +100,7 @@ The 4 vendored Java contract files (`CompanionPackageVerifier.java`, `UsbBridgeL
 ./tools/check-arch.sh                 # 5-point static architecture & manifest hygiene gate
 make test                             # Pure-JVM UsbBridgeLogicTest (no android.jar)
 make test-cli                         # Host C11 CLI build + all 3 test suites (450 assertions, -Werror)
+python3 -m unittest tools/test_gen_release_manifest.py -v  # Release manifest generator & anti-downgrade tests
 make apk                              # Release APK (R8 shrunk, <= 100 KiB) + 7-point binary & signer gate
 make apk BUILD_TYPE=debug             # Debug APK (d8 --debug, unshrunk)
 make apk ORONIX_MAIN_APK=""           # Build without sibling wmdroid/build/oronix.apk signer comparison
