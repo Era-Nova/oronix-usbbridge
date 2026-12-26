@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Oronix UsbBridge</string>
+    <string name="setup_subtitle">Zero-network USB Host companion bridge for Oronix</string>
+
+    <string name="status_usb_title">USB Host Capability</string>
+    <string name="status_usb_supported">Supported</string>
+    <string name="status_usb_supported_sub">Android USB Host API is available for attached USB-OTG peripherals and flashing tools.</string>
+    <string name="status_usb_unavailable">Unavailable</string>
+    <string name="status_usb_unavailable_sub">This device does not report Android USB Host (OTG) support.</string>
+
+    <string name="status_host_title">Oronix App</string>
+    <string name="status_host_verified">Verified</string>
+    <string name="status_host_verified_sub">Installed and signature matches this companion APK.</string>
+    <string name="status_host_mismatch">Mismatch</string>
+    <string name="status_host_mismatch_sub">Installed Oronix signing certificate does not match UsbBridge. Install matching builds signed with the same key.</string>
+    <string name="status_host_missing">Not installed</string>
+    <string name="status_host_missing_sub">Install Oronix (today.honkai.oronix) signed with the same key.</string>
+
+    <string name="policy_title">Companion Access Policy</string>
+    <string name="policy_sub">Enforced locally by UsbBridge; Oronix cannot raise this ceiling via IPC.</string>
+    <string name="policy_opt_off_title">Off</string>
+    <string name="policy_opt_off_sub">Deny all USB device listing, permission prompts, and file descriptor requests from Oronix.</string>
+    <string name="policy_opt_ask_title">Ask on demand (Default)</string>
+    <string name="policy_opt_ask_sub">Allow Oronix to list attached USB devices and trigger Android permission dialogs only when explicitly requested.</string>
+    <string name="policy_opt_allow_attach_title">Allow auto-prompt on attach</string>
+    <string name="policy_opt_allow_attach_sub">Automatically display Android\'s USB permission dialog when a USB device is plugged in.</string>
+
+    <string name="attach_handler_title">USB Plug-in Handler (Opt-in)</string>
+    <string name="attach_handler_sub">Disabled by default so installing UsbBridge never hijacks USB plug-in dialogs. Enable to let Android wake UsbBridge automatically when USB devices attach.</string>
+    <string name="attach_handler_on">Enabled</string>
+    <string name="attach_handler_off">Disabled</string>
+
+    <string name="devices_title">Connected USB Devices</string>
+    <string name="devices_count_fmt">%1$d attached</string>
+    <string name="devices_empty">No USB devices detected. Connect a USB-OTG device and tap Refresh.</string>
+    <string name="devices_refresh">Refresh</string>
+    <string name="device_authorized">Authorized</string>
+    <string name="device_needs_perm">Needs Permission</string>
+    <string name="device_authorize_btn">Authorize</string>
+    <string name="device_meta_fmt">%1$s · Class 0x%2$s · %3$d iface(s)</string>
+    <string name="device_serial_fmt">Serial: %1$s</string>
+    <string name="msg_perm_requested">Requested Android USB permission</string>
+    <string name="msg_perm_already">Device already authorized</string>
+    <string name="msg_perm_failed">Could not request USB permission</string>
+
+    <string name="btn_open_oronix">Open Oronix</string>
+    <string name="err_open_oronix">Could not launch Oronix</string>
+
+    <string name="privacy_title">Security &amp; Isolation Guarantees</string>
+    <string name="privacy_body">• Zero Android permissions (no INTERNET, no storage, no location).\n• Isolated in its own Linux UID; only signature-verified Oronix can bind via Binder IPC v1.\n• Local policy ceiling is companion-owned and cannot be escalated over IPC.\n• USB file descriptors are duplicated on demand and immediately closed in UsbBridge after handoff.</string>
+</resources>

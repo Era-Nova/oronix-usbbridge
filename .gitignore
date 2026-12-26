@@ -1,0 +1,18 @@
+# Build artifacts
+build/
+*.apk
+*.apk.idsig
+*.jar
+*.class
+__pycache__/
+*.py[cod]
+
+# CLI build artifacts
+cli/oronix-usb
+cli/test_oronix_usb
+cli/*.o
+
+# Signing secrets
+keystore.properties
+*.jks
+*.keystore

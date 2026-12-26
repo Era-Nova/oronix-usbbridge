@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Oronix UsbBridge</string>
+    <string name="setup_subtitle">Oronix 零网络权限 USB Host 桥接伴侣</string>
+
+    <string name="status_usb_title">USB Host 能力</string>
+    <string name="status_usb_supported">已支持</string>
+    <string name="status_usb_supported_sub">设备支持 Android USB Host（OTG）接口，可用于外接串口、调试器与固件烧录。</string>
+    <string name="status_usb_unavailable">不可用</string>
+    <string name="status_usb_unavailable_sub">当前设备未报告 Android USB Host（OTG）硬件支持。</string>
+
+    <string name="status_host_title">Oronix 主应用</string>
+    <string name="status_host_verified">签名已验证</string>
+    <string name="status_host_verified_sub">已安装且与当前伴侣 APK 签名证书一致。</string>
+    <string name="status_host_mismatch">签名不匹配</string>
+    <string name="status_host_mismatch_sub">已安装的 Oronix 与本伴侣 APK 签名证书不一致，请安装同一签名构建的版本。</string>
+    <string name="status_host_missing">未安装</string>
+    <string name="status_host_missing_sub">请安装同一签名构建的 Oronix（today.honkai.oronix）。</string>
+
+    <string name="policy_title">伴侣访问策略上限</string>
+    <string name="policy_sub">由 UsbBridge 本地强制限制，Oronix 无法通过 IPC 自行提权。</string>
+    <string name="policy_opt_off_title">关闭</string>
+    <string name="policy_opt_off_sub">拒绝来自 Oronix 的全部 USB 设备枚举、授权请求与文件描述符打开操作。</string>
+    <string name="policy_opt_ask_title">按需询问（默认）</string>
+    <string name="policy_opt_ask_sub">允许 Oronix 枚举已连接 USB 设备，并在明确请求时弹出 Android 系统授权框。</string>
+    <string name="policy_opt_allow_attach_title">插入时自动请求授权</string>
+    <string name="policy_opt_allow_attach_sub">当检测到 USB 设备插入时，自动弹出 Android 系统 USB 权限确认对话框。</string>
+
+    <string name="attach_handler_title">USB 插入接管器（可选）</string>
+    <string name="attach_handler_sub">默认关闭，确保安装本插件不会抢占其他应用的 USB 插入弹窗；开启后可在设备插入时自动唤醒 UsbBridge 刷新状态。</string>
+    <string name="attach_handler_on">已开启</string>
+    <string name="attach_handler_off">已关闭</string>
+
+    <string name="devices_title">已连接 USB 设备</string>
+    <string name="devices_count_fmt">已连接 %1$d 台</string>
+    <string name="devices_empty">暂未检测到 USB 设备。请插入 USB-OTG 外设后点击刷新。</string>
+    <string name="devices_refresh">刷新</string>
+    <string name="device_authorized">已授权</string>
+    <string name="device_needs_perm">待授权</string>
+    <string name="device_authorize_btn">授权访问</string>
+    <string name="device_meta_fmt">%1$s · 类 0x%2$s · %3$d 个接口</string>
+    <string name="device_serial_fmt">序列号：%1$s</string>
+    <string name="msg_perm_requested">已发起 Android USB 授权请求</string>
+    <string name="msg_perm_already">该设备已获授权</string>
+    <string name="msg_perm_failed">无法发起 USB 授权请求</string>
+
+    <string name="btn_open_oronix">打开 Oronix</string>
+    <string name="err_open_oronix">无法启动 Oronix</string>
+
+    <string name="privacy_title">安全与隔离保证</string>
+    <string name="privacy_body">• 零 Android 权限（无网络权限 INTERNET、无存储权限、无定位权限）。\n• 运行在独立 Linux UID 沙箱中，仅允许同签名验证通过的 Oronix 主进程经 Binder IPC v1 绑定。\n• 访问策略上限由伴侣端本地持久化并强制执行，宿主无法越权修改。\n• USB 文件描述符按需复制并通过 Binder 移交，移交后伴侣端立即关闭不滞留句柄。</string>
+</resources>

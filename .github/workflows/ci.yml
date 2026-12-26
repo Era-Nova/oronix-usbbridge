@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 21 & Android SDK
+        uses: ./.github/actions/setup-android
+
+      - name: Run static architecture gate, pure-JVM tests & CLI tests
+        run: |
+          ./tools/check-arch.sh
+          make test
+          make test-cli
+
+      - name: Build and verify release & debug APKs
+        id: build_apk
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          KEY_PASS: ${{ secrets.KEY_PASS }}
+          EXPECTED_SIGNER_SHA256: ${{ vars.EXPECTED_SIGNER_SHA256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/artifacts
+          if [ "${{ github.event_name }}" != "pull_request" ] && [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEYSTORE_PASS" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/release.jks"
+            chmod 600 "$RUNNER_TEMP/release.jks"
+
+            KEYSTORE="$RUNNER_TEMP/release.jks" \
+            KEY_ALIAS="$KEY_ALIAS" \
+            KEYSTORE_PASS="$KEYSTORE_PASS" \
+            KEY_PASS="${KEY_PASS:-$KEYSTORE_PASS}" \
+              make apk BUILD_TYPE=release ORONIX_MAIN_APK="" EXPECTED_SIGNER_SHA256="$EXPECTED_SIGNER_SHA256"
+            "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix-usbbridge.apk
+            cp build/oronix-usbbridge.apk build/artifacts/oronix-usbbridge-release.apk
+
+            KEYSTORE="$RUNNER_TEMP/release.jks" \
+            KEY_ALIAS="$KEY_ALIAS" \
+            KEYSTORE_PASS="$KEYSTORE_PASS" \
+            KEY_PASS="${KEY_PASS:-$KEYSTORE_PASS}" \
+              make apk BUILD_TYPE=debug ORONIX_MAIN_APK="" EXPECTED_SIGNER_SHA256="$EXPECTED_SIGNER_SHA256"
+            "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix-usbbridge.apk
+            cp build/oronix-usbbridge.apk build/artifacts/oronix-usbbridge-debug.apk
+          else
+            echo "Release signing secrets unavailable; building release & debug APKs with debug keystore."
+            make apk BUILD_TYPE=release ORONIX_MAIN_APK="" EXPECTED_SIGNER_SHA256=""
+            "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix-usbbridge.apk
+            cp build/oronix-usbbridge.apk build/artifacts/oronix-usbbridge-release-debugkey.apk
+
+            make apk BUILD_TYPE=debug ORONIX_MAIN_APK="" EXPECTED_SIGNER_SHA256=""
+            "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix-usbbridge.apk
+            cp build/oronix-usbbridge.apk build/artifacts/oronix-usbbridge-debug.apk
+          fi
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: oronix-usbbridge-apk-${{ github.sha }}
+          path: build/artifacts/*.apk
+          retention-days: 14

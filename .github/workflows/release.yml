@@ -1,0 +1,308 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Validate tag version
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VER="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' AndroidManifest.xml | head -n 1)"
+          CODE="$(sed -n 's/.*android:versionCode="\([^"]*\)".*/\1/p' AndroidManifest.xml | head -n 1)"
+          TAG_NO_V="${TAG#v}"
+          TAG_BASE="${TAG_NO_V%%-*}"
+          if [ -z "$VER" ] || [ -z "$CODE" ]; then
+            echo "ERROR: could not read android:versionName or android:versionCode from AndroidManifest.xml" >&2
+            exit 1
+          fi
+          if [ "$TAG_NO_V" != "$VER" ] && [ "$TAG_BASE" != "$VER" ]; then
+            echo "ERROR: tag '$TAG' does not match AndroidManifest.xml versionName '$VER'" >&2
+            exit 1
+          fi
+          echo "Tag $TAG matches AndroidManifest.xml versionName=$VER (versionCode=$CODE)"
+
+      - name: Verify signing secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: |
+          set -euo pipefail
+          for var in KEYSTORE_BASE64 KEY_ALIAS KEYSTORE_PASS; do
+            if [ -z "${!var}" ]; then
+              echo "ERROR: missing required repository secret: $var" >&2
+              exit 1
+            fi
+          done
+
+      - name: Set up JDK 21 & Android SDK
+        uses: ./.github/actions/setup-android
+
+      - name: Run static architecture gate, pure-JVM tests & CLI tests
+        run: |
+          ./tools/check-arch.sh
+          make test
+          make test-cli
+
+      - name: Build and sign release and debug APKs
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          KEY_PASS: ${{ secrets.KEY_PASS }}
+          EXPECTED_SIGNER_SHA256: ${{ vars.EXPECTED_SIGNER_SHA256 }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          RELEASE_APK="build/oronix-usbbridge-${TAG}.apk"
+          DEBUG_APK="build/oronix-usbbridge-${TAG}-debug.apk"
+
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/release.jks"
+          chmod 600 "$RUNNER_TEMP/release.jks"
+
+          KEYSTORE="$RUNNER_TEMP/release.jks" \
+          KEY_ALIAS="$KEY_ALIAS" \
+          KEYSTORE_PASS="$KEYSTORE_PASS" \
+          KEY_PASS="${KEY_PASS:-$KEYSTORE_PASS}" \
+            make apk BUILD_TYPE=release ORONIX_MAIN_APK="" EXPECTED_SIGNER_SHA256="$EXPECTED_SIGNER_SHA256"
+          "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix-usbbridge.apk
+          cp build/oronix-usbbridge.apk "$RELEASE_APK"
+
+          KEYSTORE="$RUNNER_TEMP/release.jks" \
+          KEY_ALIAS="$KEY_ALIAS" \
+          KEYSTORE_PASS="$KEYSTORE_PASS" \
+          KEY_PASS="${KEY_PASS:-$KEYSTORE_PASS}" \
+            make apk BUILD_TYPE=debug ORONIX_MAIN_APK="" EXPECTED_SIGNER_SHA256="$EXPECTED_SIGNER_SHA256"
+          "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix-usbbridge.apk
+          cp build/oronix-usbbridge.apk "$DEBUG_APK"
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
+
+      - name: Publish GitHub Release & generate updates-v1.json snippet
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          RELEASE_APK="build/oronix-usbbridge-${TAG}.apk"
+          RELEASE_SHA="build/oronix-usbbridge-${TAG}.apk.sha256"
+          DEBUG_APK="build/oronix-usbbridge-${TAG}-debug.apk"
+          DEBUG_SHA="build/oronix-usbbridge-${TAG}-debug.apk.sha256"
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+
+          (cd build && sha256sum "$(basename "$RELEASE_APK")" > "$(basename "$RELEASE_SHA")")
+          (cd build && sha256sum "$(basename "$DEBUG_APK")" > "$(basename "$DEBUG_SHA")")
+
+          python3 - "$TAG" "$NOTES_FILE" "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" <<'PY'
+          import os, re, subprocess, sys
+
+          tag, out_path, repo_url = sys.argv[1], sys.argv[2], sys.argv[3]
+          tag_no_v = tag[1:] if tag.startswith("v") else tag
+          is_pre = "-" in tag
+
+          def git(*args):
+              r = subprocess.run(["git", *args], capture_output=True, text=True)
+              return r.stdout.strip() if r.returncode == 0 else ""
+
+          candidates = [
+              t for t in git("tag", "--merged", "HEAD^", "--list", "v*", "--sort=-v:refname").splitlines()
+              if t and t != tag
+          ]
+          prev_tag = ""
+          if not is_pre:
+              stable = [t for t in candidates if "-" not in t]
+              prev_tag = stable[0] if stable else (candidates[0] if candidates else "")
+          elif candidates:
+              prev_tag = candidates[0]
+
+          def extract_summary_notes(section_lines):
+              out = []
+              in_top_fence = False
+              in_stripped_sub = False
+              in_stripped_fence = False
+              last_top_bullet_idx = -1
+
+              def strip_trailing_colon(s):
+                  s = re.sub(r"(\*\*|__)\s*[：:]\s*$", r"\1", s)
+                  s = re.sub(r"[：:]\s*(\*\*|__)\s*$", r"\1", s)
+                  return re.sub(r"[：:]\s*$", "", s)
+
+              for raw_line in section_lines:
+                  trimmed = raw_line.strip()
+                  if in_stripped_sub:
+                      if in_stripped_fence:
+                          if re.match(r"^[ \t]*```", raw_line):
+                              in_stripped_fence = False
+                          continue
+                      if re.match(r"^[ \t]+```", raw_line):
+                          in_stripped_fence = True
+                          continue
+                      if trimmed == "" or re.match(r"^[ \t]+", raw_line):
+                          continue
+                      in_stripped_sub = False
+                      if out and out[-1] != "" and re.match(r"^#{1,6}\s+", raw_line):
+                          out.append("")
+
+                  if not in_top_fence and re.match(r"^```", trimmed):
+                      in_top_fence = True
+                      last_top_bullet_idx = -1
+                      out.append(raw_line)
+                      continue
+                  if in_top_fence:
+                      if re.match(r"^```", trimmed):
+                          in_top_fence = False
+                      out.append(raw_line)
+                      continue
+
+                  if re.match(r"^[ \t]+(?:[-*+]|\d+\.)\s+", raw_line):
+                      in_stripped_sub = True
+                      if last_top_bullet_idx >= 0:
+                          out[last_top_bullet_idx] = strip_trailing_colon(out[last_top_bullet_idx])
+                      continue
+
+                  if re.match(r"^(?:[-*+]|\d+\.)\s+", raw_line):
+                      last_top_bullet_idx = len(out)
+                      out.append(raw_line)
+                      continue
+
+                  if trimmed != "":
+                      last_top_bullet_idx = -1
+                  out.append(raw_line)
+
+              return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+          notes = ""
+          if os.path.isfile("CHANGELOG.md"):
+              with open("CHANGELOG.md", "r", encoding="utf-8") as f:
+                  lines = f.read().splitlines()
+              heading_re = re.compile(
+                  rf"^##\s+\[?v?{re.escape(tag_no_v)}\]?(?:\s|$|[(\u2013\u2014])"
+              )
+              collecting = False
+              buf = []
+              for line in lines:
+                  if not collecting:
+                      if heading_re.match(line):
+                          collecting = True
+                  else:
+                      if re.match(r"^##\s+", line):
+                          break
+                      buf.append(line)
+              notes = extract_summary_notes(buf)
+
+          if not notes:
+              rev_range = f"{prev_tag}..HEAD" if prev_tag else "HEAD"
+              raw_commits = [
+                  c for c in git("log", "--no-merges", "--pretty=format:%s", rev_range).splitlines()
+                  if c and not re.match(r"^chore:\s*bump version\b", c, re.I)
+              ]
+              feats, fixes, others = [], [], []
+              for c in raw_commits[:40]:
+                  if re.match(r"^feat(?:\([^)]*\))?!?:", c, re.I):
+                      feats.append(f"- {c}")
+                  elif re.match(r"^fix(?:\([^)]*\))?!?:", c, re.I):
+                      fixes.append(f"- {c}")
+                  else:
+                      others.append(f"- {c}")
+              sections = []
+              if feats:
+                  sections.append("### Features\n" + "\n".join(feats))
+              if fixes:
+                  sections.append("### Fixes\n" + "\n".join(fixes))
+              if others:
+                  sections.append("### Other Changes\n" + "\n".join(others))
+              notes = "\n\n".join(sections) if sections else f"Release {tag}"
+
+          if prev_tag and f"/compare/{prev_tag}...{tag}" not in notes:
+              notes = f"{notes}\n\n**Full Changelog**: {repo_url}/compare/{prev_tag}...{tag}"
+
+          with open(out_path, "w", encoding="utf-8") as f:
+              f.write(notes.strip() + "\n")
+          print(f"Prepared release notes ({len(notes)} chars, prev_tag={prev_tag or 'none'})")
+          PY
+
+          EXTRA_FLAGS=()
+          if [[ "$TAG" == *-* ]]; then
+            EXTRA_FLAGS+=(--prerelease)
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "Oronix UsbBridge ${TAG}" \
+              --notes-file "$NOTES_FILE" \
+              ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"}
+            gh release upload "$TAG" \
+              "$RELEASE_APK" "$RELEASE_SHA" \
+              "$DEBUG_APK" "$DEBUG_SHA" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              "$RELEASE_APK" "$RELEASE_SHA" \
+              "$DEBUG_APK" "$DEBUG_SHA" \
+              --title "Oronix UsbBridge ${TAG}" \
+              --notes-file "$NOTES_FILE" \
+              ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"}
+          fi
+
+          python3 - "$TAG" "$RELEASE_APK" "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import datetime, hashlib, json, os, sys
+          import xml.etree.ElementTree as ET
+
+          tag, apk_path, repo_url = sys.argv[1], sys.argv[2], sys.argv[3]
+          ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+
+          root = ET.parse("AndroidManifest.xml").getroot()
+          pkg = root.attrib.get("package", "today.honkai.oronix.usbbridge")
+          ver_code = int(root.attrib[ANDROID_NS + "versionCode"])
+          ver_name = root.attrib[ANDROID_NS + "versionName"]
+          proto_ver = 1
+          for md in root.findall("./application/meta-data"):
+              if md.attrib.get(ANDROID_NS + "name") == "today.honkai.oronix.usbbridge.PROTOCOL_VERSION":
+                  proto_ver = int(md.attrib[ANDROID_NS + "value"])
+                  break
+
+          with open(apk_path, "rb") as f:
+              blob = f.read()
+          sha256 = hashlib.sha256(blob).hexdigest()
+          size_bytes = len(blob)
+          apk_name = os.path.basename(apk_path)
+          date_str = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+
+          entry = {
+              "packageName": pkg,
+              "versionCode": ver_code,
+              "versionName": ver_name,
+              "sha256": sha256,
+              "sizeBytes": size_bytes,
+              "apkUrl": f"{repo_url}/releases/download/{tag}/{apk_name}",
+              "releaseUrl": f"{repo_url}/releases/tag/{tag}",
+              "protocolVersion": proto_ver,
+              "date": date_str,
+              "summary": {
+                  "en": f"Oronix UsbBridge {tag}",
+                  "zh-CN": f"Oronix UsbBridge {tag}",
+              },
+          }
+
+          print(f"## Oronix UsbBridge {tag} — `updates-v1.json` Snippet\n")
+          print("Paste into `packages` in `Era-Nova/oronix-packages/catalog/updates-v1.json`:\n")
+          print("```json")
+          print('"usbbridge": ' + json.dumps(entry, indent=2, ensure_ascii=False))
+          print("```\n")
+          PY
