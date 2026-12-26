@@ -392,11 +392,15 @@ class TestGenReleaseManifest(unittest.TestCase):
         for bad_url in (
             "http://github.com/Era-Nova/oronix-usbbridge",
             "https://github.com/only-owner",
+            "https://github.com/evil-org/oronix-usbbridge",
+            "https://evil.example.com/Era-Nova/oronix-usbbridge",
+            "https://github.com:443/Era-Nova/oronix-usbbridge",
             "https://user:pass@github.com/Era-Nova/oronix-usbbridge",
             "https://github.com/Era-Nova/oronix-usbbridge?x=1",
             "https://github.com/Era-Nova/oronix-usbbridge#frag",
             "https://github.com/Era-Nova/oronix-usbbridge with-space",
             "https://github.com/Era-Nova/../oronix-usbbridge",
+            "https://github.com/Era-Nova/oronix-usbbridge%2fextra",
         ):
             r = self._run_cli(
                 "--android-manifest", REPO_MANIFEST_PATH,
@@ -469,7 +473,12 @@ class TestGenReleaseManifest(unittest.TestCase):
             {"sizeBytes": 0},
             {"sizeBytes": MOD.MAX_APK_BYTES + 1},
             {"apkUrl": "http://github.com/Era-Nova/oronix-usbbridge/releases/download/v1.0.0/a.apk"},
+            {"apkUrl": "https://evil.example.com/Era-Nova/oronix-usbbridge/releases/download/v1.0.0/a.apk"},
+            {"apkUrl": "https://github.com/evil-org/oronix-usbbridge/releases/download/v1.0.0/a.apk"},
+            {"apkUrl": "https://github.com/Era-Nova/oronix-usbbridge/releases/download/v1.0.0/%2e%2e/a.apk"},
             {"releaseUrl": "http://github.com/Era-Nova/oronix-usbbridge/releases/tag/v1.0.0"},
+            {"releaseUrl": "https://raw.githubusercontent.com/Era-Nova/oronix-usbbridge/main/README.md"},
+            {"releaseUrl": "https://github.com/evil-org/oronix-usbbridge/releases/tag/v1.0.0"},
             {"minHostVersionCode": -1},
             {"minHostVersionCode": False},
             {"protocolVersion": 0},

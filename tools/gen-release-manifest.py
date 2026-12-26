@@ -38,6 +38,16 @@ EXIT_ERROR = 1
 EXIT_DOWNGRADE = 10
 
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+ALLOWED_REPO_URL_PREFIXES = (
+    "https://github.com/era-nova/",
+    "https://github.com/qrzbing/",
+)
+ALLOWED_OFFICIAL_URL_PREFIXES = (
+    "https://github.com/era-nova/",
+    "https://raw.githubusercontent.com/era-nova/",
+    "https://github.com/qrzbing/",
+    "https://raw.githubusercontent.com/qrzbing/",
+)
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 DIGITS_RE = re.compile(r"^[0-9]+$")
 TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
@@ -84,33 +94,49 @@ def validate_repo_url(repo_url):
         raise ValueError(f"invalid repo_url (whitespace/control chars): {repo_url!r}")
     cleaned = repo_url.rstrip("/")
     parsed = urllib.parse.urlsplit(cleaned)
-    if parsed.scheme != "https":
+    if parsed.scheme.lower() != "https":
         raise ValueError(f"repo_url must use https scheme (got {repo_url!r})")
-    if not parsed.netloc or "@" in parsed.netloc:
+    if not parsed.netloc or "@" in parsed.netloc or parsed.port is not None:
         raise ValueError(f"repo_url has invalid host: {repo_url!r}")
-    if parsed.query or parsed.fragment:
-        raise ValueError(f"repo_url must not include query or fragment: {repo_url!r}")
+    if parsed.netloc.lower() != "github.com":
+        raise ValueError(f"repo_url host must be github.com (got {repo_url!r})")
+    if parsed.query or parsed.fragment or "\\" in parsed.path:
+        raise ValueError(f"repo_url must not include query, fragment, or backslashes: {repo_url!r}")
+    lower_path = parsed.path.lower()
+    if any(tok in lower_path for tok in ("%2e", "%2f", "%5c", "%00")):
+        raise ValueError(f"repo_url contains forbidden percent-encoded sequence: {repo_url!r}")
     segments = [seg for seg in parsed.path.split("/") if seg]
-    if len(segments) < 2 or any(seg in (".", "..") for seg in segments):
-        raise ValueError(f"repo_url must include /<owner>/<repo> path (got {repo_url!r})")
-    return cleaned
+    if len(segments) != 2 or any(seg in (".", "..") for seg in segments):
+        raise ValueError(f"repo_url must include exact /<owner>/<repo> path (got {repo_url!r})")
+    canonical = f"https://github.com/{segments[0]}/{segments[1]}"
+    if not (canonical.lower() + "/").startswith(ALLOWED_REPO_URL_PREFIXES):
+        raise ValueError(
+            f"repo_url must belong to official Era-Nova or legacy qrzbing org (got {repo_url!r})"
+        )
+    return canonical
 
 
-def validate_https_url(url, field_name):
+def validate_https_url(url, field_name, *, allow_raw_host=True):
     if not isinstance(url, str) or not url:
         raise ValueError(f"{field_name} must be a non-empty string")
     if _has_control_chars(url) or any(ch.isspace() for ch in url):
         raise ValueError(f"{field_name} contains whitespace or control characters: {url!r}")
     parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme != "https":
+    if parsed.scheme.lower() != "https":
         raise ValueError(f"{field_name} must use https scheme (got {url!r})")
-    if not parsed.netloc or "@" in parsed.netloc:
+    if not parsed.netloc or "@" in parsed.netloc or parsed.port is not None:
         raise ValueError(f"{field_name} has invalid host: {url!r}")
-    if parsed.query or parsed.fragment:
-        raise ValueError(f"{field_name} must not include query or fragment: {url!r}")
+    if parsed.query or parsed.fragment or "\\" in parsed.path:
+        raise ValueError(f"{field_name} must not include query, fragment, or backslashes: {url!r}")
+    lower_path = parsed.path.lower()
+    if any(tok in lower_path for tok in ("%2e", "%2f", "%5c", "%00")):
+        raise ValueError(f"{field_name} contains forbidden percent-encoded sequence: {url!r}")
     segments = [seg for seg in parsed.path.split("/") if seg]
     if len(segments) < 3 or any(seg in (".", "..") for seg in segments):
         raise ValueError(f"{field_name} has invalid path: {url!r}")
+    prefixes = ALLOWED_OFFICIAL_URL_PREFIXES if allow_raw_host else ALLOWED_REPO_URL_PREFIXES
+    if not url.lower().startswith(prefixes):
+        raise ValueError(f"{field_name} is not an allowed official URL: {url!r}")
     return url
 
 
@@ -254,8 +280,8 @@ def validate_manifest(manifest):
             f"sizeBytes must be an integer in 1..{MAX_APK_BYTES} (got {size_bytes!r})"
         )
 
-    validate_https_url(manifest.get("apkUrl"), "apkUrl")
-    validate_https_url(manifest.get("releaseUrl"), "releaseUrl")
+    validate_https_url(manifest.get("apkUrl"), "apkUrl", allow_raw_host=True)
+    validate_https_url(manifest.get("releaseUrl"), "releaseUrl", allow_raw_host=False)
 
     min_host_vc = manifest.get("minHostVersionCode")
     if not _is_strict_int(min_host_vc) or min_host_vc < 0:

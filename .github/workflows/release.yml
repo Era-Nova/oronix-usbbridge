@@ -298,13 +298,15 @@ jobs:
             git -C "$META_DIR" remote add origin "${REPO_URL}.git"
 
             AUTH_B64="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')"
+            echo "::add-mask::${AUTH_B64}"
             export GIT_CONFIG_COUNT=1
             export GIT_CONFIG_KEY_0="http.${SERVER_URL}/.extraheader"
             export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH_B64}"
+            export GIT_TERMINAL_PROMPT=0
 
             REMOTE_REF="$(git -C "$META_DIR" ls-remote --heads origin refs/heads/release-meta)"
             if [ -n "$REMOTE_REF" ]; then
-              git -C "$META_DIR" fetch --depth=1 origin refs/heads/release-meta:refs/remotes/origin/release-meta
+              git -C "$META_DIR" fetch --no-tags --depth=1 origin refs/heads/release-meta:refs/remotes/origin/release-meta
               git -C "$META_DIR" show origin/release-meta:release-manifest.json > "$EXISTING_MANIFEST" 2>/dev/null || rm -f "$EXISTING_MANIFEST"
             else
               echo "No existing release-meta branch found on origin; creating initial branch."
