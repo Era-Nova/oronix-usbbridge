@@ -409,7 +409,7 @@ except Exception as e:
 try:
     with open("cli/jx_vusb_proto.h", "r", encoding="utf-8") as fh:
         hdr = fh.read()
-    for token in ("0x55534231U", "VUSB_PROTO_VER", "VUSB_OP_OPEN", "VUSB_OP_LIST", "VUSB_OP_REQ_PERM", "VUSB_OP_STATUS", "VUSB_DEFAULT_GUEST_SOCK"):
+    for token in ("0x55534231U", "VUSB_PROTO_VER", "VUSB_OP_OPEN", "VUSB_OP_LIST", "VUSB_OP_REQ_PERM", "VUSB_OP_STATUS", "VUSB_OP_SUBSCRIBE_UEVENT", "VUSB_MAX_UEVENT_LEN", "VUSB_DEFAULT_GUEST_SOCK"):
         if token not in hdr:
             errs.append(f"cli/jx_vusb_proto.h missing expected symbol: {token}")
 except Exception as e:

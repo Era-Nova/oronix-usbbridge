@@ -2,7 +2,7 @@
 
 # 从源码构建与测试
 
-Oronix UsbBridge 通过单个 [`Makefile`](../../Makefile) 在**免 Gradle、免 Android NDK** 条件下构建约 `45 KB` 的纯 Java 11 正式版 APK（`today.honkai.oronix.usbbridge`，零原生 `.so`、零 AndroidX）以及可移植 C11 Linux 命令行工具（`cli/oronix-usb`）。
+Oronix UsbBridge 通过单个 [`Makefile`](../../Makefile) 在**免 Gradle、免 Android NDK** 条件下构建约 `45 KB` 的纯 Java 11 正式版 APK（`today.honkai.oronix.usbbridge`，零原生 `.so`、零 AndroidX）以及可移植 C11 Linux 命令行工具套件（`cli/oronix-usb`、`cli/oronix-usb-serial`、`cli/oronix-usb-flash`）。
 
 ---
 
@@ -11,7 +11,7 @@ Oronix UsbBridge 通过单个 [`Makefile`](../../Makefile) 在**免 Gradle、免
 | 目标范围 | 所需工具 |
 | :--- | :--- |
 | **静态架构门禁与纯 JVM 测试**（`make check-arch`、`make test`） | **JDK 11+**（`javac`、`java`）、`bash`、`awk`、`python3`、`make`——**无需 Android SDK 或 NDK** |
-| **可移植 Linux CLI 构建与测试**（`make test-cli`） | C11 编译器（`cc` / `gcc` / `clang`）与 POSIX 线程（`-pthread`） |
+| **可移植 Linux CLI 构建与测试**（`make cli`、`make test-cli`） | C11 编译器（`cc` / `gcc` / `clang`）、Linux UAPI 头文件（`<linux/usbdevice_fs.h>`）与 POSIX 线程（`-pthread`） |
 | **Android APK 构建与 7 项二进制门禁**（`make apk`、`make verify-apk`） | **JDK 21**（或 JDK 11+，使用 `--release 11`）、**Android SDK**（`aapt2`、`d8`、`d8.jar`、`dexdump`、`zipalign`、`apksigner`、`android.jar`）与 `python3` |
 | **共享契约逐字节校验**（`make check-sync`） | 本地 `Era-Nova/oronix`（`../../wmdroid`，可通过 `WMDROID_DIR` 覆盖） |
 
@@ -26,7 +26,7 @@ Oronix UsbBridge 通过单个 [`Makefile`](../../Makefile) 在**免 Gradle、免
 # 2. 运行独立纯 JVM 单元测试 UsbBridgeLogicTest（零 android.*、零 JUnit）
 make test
 
-# 3. 编译并运行 C11 CLI 测试（内置实时 SOCK_SEQPACKET + SCM_RIGHTS mock server）
+# 3. 编译并运行全部 3 套 C11 CLI 测试（oronix-usb、oronix-usb-serial、oronix-usb-flash）
 make test-cli
 
 # 4. 构建、R8 裁剪、签名并校验正式包（约 45 KB -> build/oronix-usbbridge.apk）

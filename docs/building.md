@@ -2,7 +2,7 @@
 
 # Building from Source & Testing
 
-Oronix UsbBridge builds its `~45 KB` release APK (`today.honkai.oronix.usbbridge`, pure Java 11, zero native `.so`, zero AndroidX) and portable C11 Linux CLI (`cli/oronix-usb`) **without Gradle and without Android NDK** using a single [`Makefile`](../Makefile).
+Oronix UsbBridge builds its `~45 KB` release APK (`today.honkai.oronix.usbbridge`, pure Java 11, zero native `.so`, zero AndroidX) and portable C11 Linux CLIs (`cli/oronix-usb`, `cli/oronix-usb-serial`, `cli/oronix-usb-flash`) **without Gradle and without Android NDK** using a single [`Makefile`](../Makefile).
 
 ---
 
@@ -11,7 +11,7 @@ Oronix UsbBridge builds its `~45 KB` release APK (`today.honkai.oronix.usbbridge
 | Target Scope | Required Tools |
 | :--- | :--- |
 | **Static architecture gate & pure-JVM tests** (`make check-arch`, `make test`) | **JDK 11+** (`javac`, `java`), `bash`, `awk`, `python3`, `make` — **no Android SDK or NDK required** |
-| **Portable Linux CLI build & tests** (`make test-cli`) | C11 compiler (`cc` / `gcc` / `clang`) + POSIX threads (`-pthread`) |
+| **Portable Linux CLIs build & tests** (`make cli`, `make test-cli`) | C11 compiler (`cc` / `gcc` / `clang`), Linux UAPI headers (`<linux/usbdevice_fs.h>`), and POSIX threads (`-pthread`) |
 | **Android APK build & 7-point binary gate** (`make apk`, `make verify-apk`) | **JDK 21** (or JDK 11+, compiled with `--release 11`), **Android SDK** (`build-tools`: `aapt2`, `d8`, `d8.jar` for R8, `dexdump`, `zipalign`, `apksigner`; `platforms/android-*/android.jar`), and `python3` |
 | **Vendored contract sync check** (`make check-sync`) | Checkout of `Era-Nova/oronix` (`../../wmdroid`, or override `WMDROID_DIR`) |
 
@@ -26,7 +26,7 @@ Oronix UsbBridge builds its `~45 KB` release APK (`today.honkai.oronix.usbbridge
 # 2. Run standalone pure-JVM UsbBridgeLogicTest (zero android.*, zero JUnit)
 make test
 
-# 3. Build & test portable C11 Linux CLI with live SOCK_SEQPACKET + SCM_RIGHTS mock server
+# 3. Build & test all 3 portable C11 Linux CLIs (oronix-usb, oronix-usb-serial, oronix-usb-flash)
 make test-cli
 
 # 4. Build, R8-shrink, sign & verify release APK (~45 KB -> build/oronix-usbbridge.apk)

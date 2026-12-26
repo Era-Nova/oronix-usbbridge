@@ -116,8 +116,20 @@ Verification is performed by the shared `CompanionPackageVerifier` (via `UsbBrid
 
 Used between `cli/oronix-usb.c` (or `janux/src/jx_vusb.c`) and Oronix host `UsbServer` over `AF_UNIX` `SOCK_SEQPACKET` (default container path `/run/user/0/usb.sock`):
 
-- `VUSB_CTL_MAGIC = 0x55534231U` (`"USB1"`), `VUSB_PROTO_VER = 1U`, `VUSB_MAX_PAYLOAD_LEN = 16384U`.
-- Operations: `VUSB_OP_OPEN (1)`, `VUSB_OP_LIST (2)`, `VUSB_OP_REQ_PERM (3)`, `VUSB_OP_STATUS (4)`.
+- `VUSB_CTL_MAGIC = 0x55534231U` (`"USB1"`), `VUSB_PROTO_VER = 1U`, `VUSB_MAX_PAYLOAD_LEN = 16384U`, `VUSB_MAX_UEVENT_LEN = 4096U`.
+- Operations: `VUSB_OP_OPEN (1)`, `VUSB_OP_LIST (2)`, `VUSB_OP_REQ_PERM (3)`, `VUSB_OP_STATUS (4)`, `VUSB_OP_SUBSCRIBE_UEVENT (5)` (keeps the `SOCK_SEQPACKET` connection open to receive non-blocking NUL-delimited Linux kernel uevent datagrams `<= VUSB_MAX_UEVENT_LEN`).
 - Request (`struct vusb_ctl_req`, 16 B): `magic`, `version`, `op`, `bus (1..127)`, `dev (1..127)`, `flags`.
 - Response (`struct vusb_ctl_resp`, 16 B + optional UTF-8 payload + optional `SCM_RIGHTS` FD when `VUSB_RESP_F_HAS_FD` is set): `magic`, `version`, `flags`, `err` (`0` or negative Linux errno), `payload_len`.
 - Device minor formula: `((bus - 1) * 128) + (dev - 1)` on Linux char major `189` (`USB_CHAR_MAJOR`).
+
+---
+
+## 6. Standalone Userspace USB CLIs (`cli/oronix-usb-serial.c`, `cli/oronix-usb-flash.c`)
+
+- **`oronix-usb-serial`**:
+  - Operates directly on `/dev/bus/usb/BBB/DDD` (intercepted transparently by `janux` `vusb`) or an inherited usbfs FD (`--fd <N>` / `$ORONIX_USB_FD`).
+  - **Loopback-by-default security**: `--rfc2217 [host:]port` defaults to `127.0.0.1` and strictly refuses non-loopback bind addresses (`0.0.0.0`, `[::]`, LAN IPs) unless `--allow-non-loopback` is explicitly passed. RFC 2217 subnegotiations enforce a bounded 64-byte DoS cap and full `IAC (0xFF)` escaping in both directions.
+  - Supports auto-detected CDC-ACM, WCH CH340/CH341/CH9102/CH343, Silicon Labs CP210x, FTDI (with per-packet 2-byte status header stripping), and Prolific PL2303.
+- **`oronix-usb-flash`**:
+  - Implements SCSI Bulk-Only Transport (`class=0x08, subclass=0x06, protocol=0x50`) with strict 31B CBW (`USBC`) / 13B CSW (`USBS`) signature, tag, status, and residue validation plus `USBDEVFS_CLEAR_HALT` / BOT Reset Recovery on STALL or Phase Error.
+  - **Fail-safe destructive write guards**: defaults to read-only `--info` (with `--reattach`); `--write` refuses execution without `--yes-overwrite-device`, rejects empty/non-regular/oversized images with overflow-safe `uint64_t` LBA checks, bounds transfers to 64 KiB chunks (`WRITE(10)`/`WRITE(16)`), flushes via `SYNCHRONIZE CACHE (10)`, and supports full byte-for-byte `--verify`.

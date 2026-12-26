@@ -9,7 +9,11 @@ __pycache__/
 
 # CLI build artifacts
 cli/oronix-usb
+cli/oronix-usb-serial
+cli/oronix-usb-flash
 cli/test_oronix_usb
+cli/test_oronix_usb_serial
+cli/test_oronix_usb_flash
 cli/*.o
 
 # Signing secrets

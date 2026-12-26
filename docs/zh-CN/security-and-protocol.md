@@ -115,8 +115,20 @@ flowchart LR
 
 用于容器内 `cli/oronix-usb.c`（及 `janux/src/jx_vusb.c`）与 Oronix 宿主 `UsbServer` 之间经 `AF_UNIX` `SOCK_SEQPACKET`（默认路径 `/run/user/0/usb.sock`）通信：
 
-- `VUSB_CTL_MAGIC = 0x55534231U`（`"USB1"`）、`VUSB_PROTO_VER = 1U`、`VUSB_MAX_PAYLOAD_LEN = 16384U`。
-- 操作码：`VUSB_OP_OPEN (1)`、`VUSB_OP_LIST (2)`、`VUSB_OP_REQ_PERM (3)`、`VUSB_OP_STATUS (4)`。
+- `VUSB_CTL_MAGIC = 0x55534231U`（`"USB1"`）、`VUSB_PROTO_VER = 1U`、`VUSB_MAX_PAYLOAD_LEN = 16384U`、`VUSB_MAX_UEVENT_LEN = 4096U`。
+- 操作码：`VUSB_OP_OPEN (1)`、`VUSB_OP_LIST (2)`、`VUSB_OP_REQ_PERM (3)`、`VUSB_OP_STATUS (4)`、`VUSB_OP_SUBSCRIBE_UEVENT (5)`（保持 `SOCK_SEQPACKET` 连接以接收非阻塞 NUL 分隔内核 uevent 数据报，长度 `<= VUSB_MAX_UEVENT_LEN`）。
 - 请求帧（`struct vusb_ctl_req`，16 B）：`magic`、`version`、`op`、`bus (1..127)`、`dev (1..127)`、`flags`。
 - 响应帧（`struct vusb_ctl_resp`，16 B + 可选 UTF-8 载荷 + `VUSB_RESP_F_HAS_FD` 时随附 `SCM_RIGHTS` FD）：`magic`、`version`、`flags`、`err`（`0` 或负 Linux errno）、`payload_len`。
 - 字符设备次设备号公式：`((bus - 1) * 128) + (dev - 1)`，主设备号固定为 `189`（`USB_CHAR_MAJOR`）。
+
+---
+
+## 6. 独立用户态 USB 工具安全设计（`cli/oronix-usb-serial.c`、`cli/oronix-usb-flash.c`）
+
+- **`oronix-usb-serial`**：
+  - 支持直接打开 `/dev/bus/usb/BBB/DDD`（经 `janux` `vusb` 透明拦截）或继承 usbfs FD（`--fd <N>` / `$ORONIX_USB_FD`）。
+  - **默认回环绑定防暴露**：`--rfc2217 [host:]port` 默认绑定 `127.0.0.1`，未显式传入 `--allow-non-loopback` 时严格拒绝任何非回环地址（如 `0.0.0.0`、`[::]`、局域网 IP）；子协商缓冲硬上限 64 字节防 DoS，双向完整执行 `IAC (0xFF)` 转义。
+  - 自动识别 CDC-ACM、WCH CH340/CH341/CH9102/CH343、Silicon Labs CP210x、FTDI（按包剥离 2 字节状态头）与 Prolific PL2303。
+- **`oronix-usb-flash`**：
+  - 实现 USB Mass Storage SCSI Bulk-Only Transport（`class=0x08, subclass=0x06, protocol=0x50`），对 31 字节 CBW（`USBC`）与 13 字节 CSW（`USBS`）执行签名、Tag、状态与 residue 强校验，并在 STALL 或 Phase Error 时执行 `USBDEVFS_CLEAR_HALT` 与 BOT Reset Recovery。
+  - **防误擦写安全闸门**：默认运行只读 `--info`（退出时尝试 `--reattach`）；`--write` 必须显式指定 `--yes-overwrite-device`，拒绝空文件、非常规文件与超容量镜像（无溢出 `uint64_t` LBA 边界校验），以 64 KiB 分块自动选择 `WRITE(10)`/`WRITE(16)`，写入后执行 `SYNCHRONIZE CACHE (10)` 并支持逐字节 `--verify` 回读校验。

@@ -35,7 +35,7 @@ endif
 
 JAVA_PATH_PREFIX := $(if $(JAVA_HOME),$(JAVA_HOME)/bin:,)
 
-.PHONY: all check-arch check-sync test test-cli apk verify-apk clean
+.PHONY: all check-arch check-sync test cli test-cli apk verify-apk clean
 
 all: test test-cli
 
@@ -70,6 +70,9 @@ test: check-arch
 		echo "=== $$cls ==="; \
 		"$$JAVA_BIN" -cp build/test-classes "$$cls"; \
 	done
+
+cli:
+	$(MAKE) -C cli all
 
 test-cli:
 	$(MAKE) -C cli test

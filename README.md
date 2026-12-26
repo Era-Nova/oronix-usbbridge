@@ -52,9 +52,13 @@ Oronix isolates this USB Host bridge into a dedicated companion APK (`today.honk
 
 ---
 
-## Linux CLI (`cli/oronix-usb.c`)
+## Linux CLI Tools (`cli/`)
 
-This repository also ships a portable zero-dependency C11 Linux CLI (`cli/oronix-usb.c`) implementing the frozen `VUSB_CTL_MAGIC` (`"USB1"`) `SOCK_SEQPACKET` + `SCM_RIGHTS` protocol over `/run/user/0/usb.sock` (compatible with `termux-usb` workflows):
+This repository ships three portable, zero-dependency C11 Linux CLIs under [`cli/`](cli/):
+
+### 1. `oronix-usb` — Control & FD Handoff (`cli/oronix-usb.c`)
+
+Implements the frozen `VUSB_CTL_MAGIC` (`"USB1"`) `SOCK_SEQPACKET` + `SCM_RIGHTS` protocol over `/run/user/0/usb.sock` (compatible with `termux-usb` workflows):
 
 ```bash
 oronix-usb -l                              # List attached /dev/bus/usb/BBB/DDD paths
@@ -65,6 +69,37 @@ oronix-usb -r /dev/bus/usb/001/002         # Request Android USB permission (als
 oronix-usb -e my-flasher --opt /dev/bus/usb/001/002
                                            # Open real kernel USB FD via SCM_RIGHTS, clear FD_CLOEXEC,
                                            # export ORONIX_USB_FD=<fd>, and exec my-flasher --opt <fd>
+```
+
+### 2. `oronix-usb-serial` — Userspace USB-to-Serial Bridge (`cli/oronix-usb-serial.c`)
+
+Pure-C11 Linux `usbfs` userspace serial driver supporting **CDC-ACM** (ESP32-S3/C3/C6, RP2040, Arduino Uno R4/Leonardo, STM32 VCP, CH9102/CH343), **WCH CH340/CH341**, **Silicon Labs CP210x**, **FTDI FT232R/H/2232/4232** (with 2-byte status header stripping), and **Prolific PL2303**. Works directly on `/dev/bus/usb/BBB/DDD` (via `janux` `vusb`) or `--fd <N>` / `$ORONIX_USB_FD`:
+
+```bash
+# RFC 2217 TCP bridge (binds 127.0.0.1 by default; supports baud switching & DTR/RTS auto-reset)
+oronix-usb-serial --rfc2217 4000 /dev/bus/usb/001/002
+esptool.py --port rfc2217://127.0.0.1:4000 --baud 921600 chip_id
+
+# Linux PTY bridge with stable symlink (for minicom, screen, picocom, pyserial)
+oronix-usb-serial --pty /tmp/ttyUSB0 --baud 115200 /dev/bus/usb/001/002
+
+# Or launch via oronix-usb -e (inherits kernel FD via $ORONIX_USB_FD)
+oronix-usb -e oronix-usb-serial --rfc2217 4000 /dev/bus/usb/001/002
+```
+
+### 3. `oronix-usb-flash` — Mass Storage SCSI/BOT Inspector & Image Flasher (`cli/oronix-usb-flash.c`)
+
+Safety-first pure-C11 USB Mass Storage Bulk-Only Transport (`class=0x08, subclass=0x06, protocol=0x50`) tool supporting `INQUIRY`, `READ CAPACITY (10)/(16)`, bounded 64 KiB `READ/WRITE (10)/(16)`, `SYNCHRONIZE CACHE (10)`, and full byte-for-byte `--verify`:
+
+```bash
+# Inspect device (default read-only mode; reattaches kernel driver on clean exit)
+oronix-usb-flash --info /dev/bus/usb/001/003
+
+# Dump raw sectors safely
+oronix-usb-flash --read /dev/bus/usb/001/003 --offset-blocks 0 --count-blocks 2048 --out backup.img
+
+# Flash a raw disk image (strictly requires --yes-overwrite-device) with readback verification
+oronix-usb-flash --write /dev/bus/usb/001/003 --in linux.img --yes-overwrite-device --verify
 ```
 
 ---

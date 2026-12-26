@@ -52,9 +52,13 @@ Oronix 将 USB Host 桥接拆分为独立伴生包（`today.honkai.oronix.usbbri
 
 ---
 
-## Linux 命令行工具（`cli/oronix-usb.c`）
+## Linux 命令行工具（`cli/`）
 
-本仓库同时提供零外部依赖的 C11 可移植命令行工具 `cli/oronix-usb.c`，基于冻结的 `VUSB_CTL_MAGIC`（`"USB1"`）`SOCK_SEQPACKET` + `SCM_RIGHTS` 协议连接容器内 `/run/user/0/usb.sock`（兼容 `termux-usb` 使用习惯）：
+本仓库提供三个零外部依赖的纯 C11 可移植 Linux 命令行工具（位于 [`cli/`](cli/)）：
+
+### 1. `oronix-usb` — 设备枚举、授权与 FD 移交（`cli/oronix-usb.c`）
+
+基于冻结的 `VUSB_CTL_MAGIC`（`"USB1"`）`SOCK_SEQPACKET` + `SCM_RIGHTS` 协议连接容器内 `/run/user/0/usb.sock`（兼容 `termux-usb` 使用习惯）：
 
 ```bash
 oronix-usb -l                              # 列出已连接的 /dev/bus/usb/BBB/DDD 路径
@@ -65,6 +69,37 @@ oronix-usb -r /dev/bus/usb/001/002         # 发起 Android USB 权限请求（�
 oronix-usb -e my-flasher --opt /dev/bus/usb/001/002
                                            # 通过 SCM_RIGHTS 获取真实内核 USB FD，清除 FD_CLOEXEC，
                                            # 导出 ORONIX_USB_FD=<fd> 并执行 my-flasher --opt <fd>
+```
+
+### 2. `oronix-usb-serial` — 用户态 USB 转串口桥接器（`cli/oronix-usb-serial.c`）
+
+纯 C11 Linux `usbfs` 用户态串口驱动，自动识别 **CDC-ACM**（ESP32-S3/C3/C6、RP2040、Arduino Uno R4/Leonardo、STM32 VCP、CH9102/CH343）、**WCH CH340/CH341**、**Silicon Labs CP210x**、**FTDI FT232R/H/2232/4232**（自动剥离每包 2 字节状态头）与 **Prolific PL2303**，支持直接打开 `/dev/bus/usb/BBB/DDD`（经 `janux` `vusb` 透明拦截）或 `--fd <N>` / `$ORONIX_USB_FD`：
+
+```bash
+# RFC 2217 TCP 串口服务（默认仅监听 127.0.0.1；完整支持动态波特率切换与 DTR/RTS 自动复位）
+oronix-usb-serial --rfc2217 4000 /dev/bus/usb/001/002
+esptool.py --port rfc2217://127.0.0.1:4000 --baud 921600 chip_id
+
+# Linux PTY 伪终端模式并创建固定软链接（适配 minicom、screen、picocom、pyserial）
+oronix-usb-serial --pty /tmp/ttyUSB0 --baud 115200 /dev/bus/usb/001/002
+
+# 或配合 oronix-usb -e 继承内核 FD 运行
+oronix-usb -e oronix-usb-serial --rfc2217 4000 /dev/bus/usb/001/002
+```
+
+### 3. `oronix-usb-flash` — 大容量存储 SCSI/BOT 信息检测与镜像烧录器（`cli/oronix-usb-flash.c`）
+
+安全优先的纯 C11 USB Mass Storage Bulk-Only Transport（`class=0x08, subclass=0x06, protocol=0x50`）工具，完整实现 `INQUIRY`、`READ CAPACITY (10)/(16)`、64 KiB 分块 `READ/WRITE (10)/(16)`、`SYNCHRONIZE CACHE (10)` 与逐字节 `--verify` 回读校验：
+
+```bash
+# 只读查看 U 盘 / 读卡器信息（默认只读，退出时尝试恢复内核驱动）
+oronix-usb-flash --info /dev/bus/usb/001/003
+
+# 读取原始扇区镜像
+oronix-usb-flash --read /dev/bus/usb/001/003 --offset-blocks 0 --count-blocks 2048 --out backup.img
+
+# 写入原始磁盘镜像（必须显式指定 --yes-overwrite-device）并逐字节回读校验
+oronix-usb-flash --write /dev/bus/usb/001/003 --in linux.img --yes-overwrite-device --verify
 ```
 
 ---
