@@ -138,7 +138,7 @@ make test                      # Standalone pure-JVM UsbBridgeLogicTest
 make test-cli                  # Build & test portable Linux CLI (SOCK_SEQPACKET + SCM_RIGHTS)
 make apk                       # Build, R8-shrink, sign & run 7-point gate -> build/oronix-usbbridge.apk
 make apk BUILD_TYPE=debug      # Build debug APK (d8 --debug, unshrunk)
-make check-sync                # Verify 4 vendored contract files match ../../wmdroid
+make check-sync                # Verify 4 Java contracts + jx_vusb_proto.h match ../../wmdroid
 ```
 
 [Full build, signing & verification guide →](docs/building.md)

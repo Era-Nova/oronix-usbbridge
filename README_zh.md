@@ -138,7 +138,7 @@ make test                      # 运行独立纯 JVM 单元测试 UsbBridgeLogic
 make test-cli                  # 编译并测试可移植 Linux CLI（SOCK_SEQPACKET + SCM_RIGHTS）
 make apk                       # 编译、R8 裁剪、签名并执行 7 项产物门禁 -> build/oronix-usbbridge.apk
 make apk BUILD_TYPE=debug      # 构建未裁剪调试版 APK（d8 --debug）
-make check-sync                # 比对 4 个共享契约文件与 ../../wmdroid 是否字节一致
+make check-sync                # 比对 4 个共享 Java 契约与 jx_vusb_proto.h 和 ../../wmdroid 是否字节一致
 ```
 
 [完整构建、签名与门禁指南 →](docs/zh-CN/building.md)

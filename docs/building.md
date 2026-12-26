@@ -41,7 +41,7 @@ make apk BUILD_TYPE=debug
 # 5. Re-run 7-point binary gate on existing APK
 make verify-apk
 
-# 6. Verify 4 vendored Java contract files match wmdroid byte-for-byte
+# 6. Verify 4 vendored Java contracts + jx_vusb_proto.h match wmdroid byte-for-byte
 make check-sync WMDROID_DIR=../../wmdroid
 
 # 7. Clean build outputs

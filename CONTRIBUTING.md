@@ -22,9 +22,9 @@ If you do not agree with these terms, please do not submit pull requests to this
 
 ### Before Opening a PR
 
-- Run `./tools/check-arch.sh`, `make test`, and `make test-cli` to verify all 5 static architecture/manifest hygiene gates, the standalone pure-JVM `UsbBridgeLogicTest` suite, and the C11 CLI `SOCK_SEQPACKET` / `SCM_RIGHTS` unit test suite pass.
+- Run `./tools/check-arch.sh`, `make test`, and `make test-cli` to verify all 5 static architecture/manifest hygiene gates, the standalone pure-JVM `UsbBridgeLogicTest` suite, and all 3 C11 CLI test suites (`oronix-usb`, `oronix-usb-serial`, `oronix-usb-flash`) pass.
 - Run `make apk` (or `make apk ORONIX_MAIN_APK=""` if no sibling Oronix APK is built) to verify R8 compilation, packaging, signing, and all 7 binary gates in `tools/verify-apk.py` pass.
-- If your change touches any of the 4 vendored contract files (`CompanionPackageVerifier.java`, `UsbBridgeLogic.java`, `UsbBridgeProtocol.java`, `UsbBridgeVerifier.java`), run `make check-sync` against a `wmdroid` checkout and keep IPC v1 wire compatibility intact.
+- If your change touches any of the 4 vendored Java contract files (`CompanionPackageVerifier.java`, `UsbBridgeLogic.java`, `UsbBridgeProtocol.java`, `UsbBridgeVerifier.java`) or `cli/jx_vusb_proto.h`, run `make check-sync` against a `wmdroid` checkout and keep IPC v1 wire compatibility intact.
 - See [AGENTS.md](AGENTS.md) for non-negotiable engineering redlines and [docs/security-and-protocol.md](docs/security-and-protocol.md) for the frozen IPC v1 and `VUSB_CTL_MAGIC` specifications.
 
 ---
@@ -47,7 +47,7 @@ Oronix UsbBridge 采用 **`GPL-3.0-only` 与商业双授权**。
 
 ### 提交 PR 前请自检
 
-- 运行 `./tools/check-arch.sh`、`make test` 与 `make test-cli`，确认 5 项静态架构与 Manifest 卫生门禁、纯 JVM 单元测试 `UsbBridgeLogicTest` 及 C11 CLI `SOCK_SEQPACKET` / `SCM_RIGHTS` 单元测试全部通过；
+- 运行 `./tools/check-arch.sh`、`make test` 与 `make test-cli`，确认 5 项静态架构与 Manifest 卫生门禁、纯 JVM 单元测试 `UsbBridgeLogicTest` 及全部 3 套 C11 CLI 单元测试（`oronix-usb`、`oronix-usb-serial`、`oronix-usb-flash`）全部通过；
 - 运行 `make apk`（若本机未构建同级 Oronix 主包，可执行 `make apk ORONIX_MAIN_APK=""`），确认 R8 编译、打包、签名及 `tools/verify-apk.py` 全部 7 项二进制门禁通过；
-- 若修改了 4 个共享契约文件（`CompanionPackageVerifier.java`、`UsbBridgeLogic.java`、`UsbBridgeProtocol.java`、`UsbBridgeVerifier.java`），请结合 `wmdroid` 仓库运行 `make check-sync`，并确保不破坏冻结的 IPC v1 线缆兼容性；
+- 若修改了 4 个共享 Java 契约文件（`CompanionPackageVerifier.java`、`UsbBridgeLogic.java`、`UsbBridgeProtocol.java`、`UsbBridgeVerifier.java`）或 `cli/jx_vusb_proto.h`，请结合 `wmdroid` 仓库运行 `make check-sync`，并确保不破坏冻结的 IPC v1 线缆兼容性；
 - 工程架构红线见 [AGENTS.md](AGENTS.md)，冻结协议规范见 [docs/zh-CN/security-and-protocol.md](docs/zh-CN/security-and-protocol.md)。

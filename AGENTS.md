@@ -1,6 +1,6 @@
 # Oronix UsbBridge (`oronix-usbbridge`) — Contributor & AI Agent Guide
 
-`oronix-usbbridge` (`today.honkai.oronix.usbbridge`, `minSdk=29`, `targetSdk=35`, `v1.0.0` / `versionCode 1`) is the standalone, zero-network, zero-permission Android USB Host companion APK and portable Linux CLI (`cli/oronix-usb.c`) for [Oronix (`Era-Nova/oronix`)](https://github.com/Era-Nova/oronix). It bridges non-rooted Android `UsbManager` device enumeration, OS permission prompts, and real kernel `usbfs` file descriptors into Oronix's Linux container over the frozen **Binder IPC v1** (`PROTOCOL_VERSION = 1`) and **`VUSB_CTL_MAGIC` (`"USB1"`)** `SOCK_SEQPACKET` wire contracts.
+`oronix-usbbridge` (`today.honkai.oronix.usbbridge`, `minSdk=29`, `targetSdk=35`, `v1.0.0` / `versionCode 1`) is the standalone, zero-network, zero-permission Android USB Host companion APK and portable pure-C11 Linux CLI suite (`cli/oronix-usb.c`, `cli/oronix-usb-serial.c`, `cli/oronix-usb-flash.c`) for [Oronix (`Era-Nova/oronix`)](https://github.com/Era-Nova/oronix). It bridges non-rooted Android `UsbManager` device enumeration, OS permission prompts, and real kernel `usbfs` file descriptors into Oronix's Linux container over the frozen **Binder IPC v1** (`PROTOCOL_VERSION = 1`) and **`VUSB_CTL_MAGIC` (`"USB1"`)** `SOCK_SEQPACKET` wire contracts.
 
 ---
 
@@ -15,7 +15,7 @@ All 5 static gates in `./tools/check-arch.sh` and all 7 binary gates in `tools/v
 2. **Zero Android permissions & zero native `.so` libraries in APK**:
    - `AndroidManifest.xml` must declare **0** `<uses-permission>`, `<uses-permission-sdk-23>`, or `<permission*>` entries (especially **zero `INTERNET`**).
    - Declares only `<uses-feature android:name="android.hardware.usb.host" android:required="false" />`.
-   - Built APK must contain **0** `lib/` or `*.so` entries, **0** `NATIVE` DEX methods, and stay `<= 102,400 B` (100 KiB; `~45 KB` typical with R8) in release builds.
+   - Built APK must contain **0** `lib/` or `*.so` entries, **0** `NATIVE` DEX methods, and stay `<= 102,400 B` (100 KiB; `~42 KB` typical with R8) in release builds.
 3. **Manifest hardening & non-intrusive opt-in attach handler**:
    - `package="today.honkai.oronix.usbbridge"`, `minSdkVersion="29"`, `targetSdkVersion="35"`, `android:versionCode >= 1`, `android:allowBackup="false"`, `android:fullBackupContent="false"`, `android:extractNativeLibs="false"`, `android:usesCleartextTraffic="false"`.
    - `<queries>` must only contain `<package android:name="today.honkai.oronix" />`.
@@ -60,17 +60,21 @@ oronix-usbbridge/
 │       ├── UsbBridgeSetupActivity.java           # [Companion] Zero-AndroidX DayNight setup, policy & live device authorization UI
 │       └── UsbBridgeAttachActivity.java          # [Companion] Translucent opt-in USB_DEVICE_ATTACHED trampoline (enabled=false)
 ├── cli/
-│   ├── jx_vusb_proto.h                           # Frozen VUSB_CTL_MAGIC ("USB1") v1 SOCK_SEQPACKET wire protocol header
+│   ├── jx_vusb_proto.h                           # Frozen VUSB_CTL_MAGIC ("USB1") v1 SOCK_SEQPACKET + live uevent wire header
 │   ├── oronix-usb.c                              # Portable termux-usb-compatible Linux CLI (-l/-v/--json/-r/-e/--status)
-│   ├── test_oronix_usb.c                         # Host C test suite with live SOCK_SEQPACKET + SCM_RIGHTS mock server
-│   └── Makefile                                  # Standalone C11 build & test rules
+│   ├── oronix-usb-serial.c                       # Pure-C11 USB-to-Serial bridge (CDC-ACM/CH340/CP210x/FTDI/PL2303, RFC2217/PTY)
+│   ├── oronix-usb-flash.c                        # Pure-C11 USB Mass Storage SCSI/BOT inspector, reader & verified image flasher
+│   ├── test_oronix_usb.c                         # Host C test suite with live SOCK_SEQPACKET + SCM_RIGHTS mock server (142 assertions)
+│   ├── test_oronix_usb_serial.c                  # Host C test suite for 5 serial chipsets, RFC 2217 & PTY relay (217 assertions)
+│   ├── test_oronix_usb_flash.c                   # Host C test suite for SCSI/BOT CBW/CSW, LBA guards & mock block E2E (91 assertions)
+│   └── Makefile                                  # Standalone C11 build & test rules (-Wall -Wextra -Werror)
 ├── test/today/honkai/oronix/usb/
 │   └── UsbBridgeLogicTest.java                   # Standalone pure-JVM unit tests (zero android.*, zero JUnit)
 ├── tools/
 │   ├── check-arch.sh                             # 5-point static architecture, manifest & header hygiene gate
 │   ├── sign-apk.sh                               # Signing chain (env -> ./keystore.properties -> ../../wmdroid -> debug)
 │   ├── verify-apk.py                             # Pure-Python 7-point binary / DEX / opt-in / signer gate
-│   └── check-contract-sync.sh                    # Byte-level diff check of 4 vendored Java contracts vs wmdroid
+│   └── check-contract-sync.sh                    # Byte-level diff check of 4 vendored Java contracts + jx_vusb_proto.h vs wmdroid
 ├── .github/
 │   ├── actions/setup-android/action.yml          # Composite JDK 21 + Android SDK (no NDK) setup
 │   └── workflows/{ci.yml,release.yml}            # CI + tagged RC/stable release w/ updates-v1.json "usbbridge" snippet
@@ -83,7 +87,7 @@ oronix-usbbridge/
 
 The 4 vendored Java contract files (`CompanionPackageVerifier.java`, `UsbBridgeLogic.java`, `UsbBridgeProtocol.java`, `UsbBridgeVerifier.java`) are synced byte-for-byte with `wmdroid/app/java/today/honkai/oronix/{core,usb}/`, and `cli/jx_vusb_proto.h` matches `wmdroid/janux/include/jx_vusb_proto.h`.
 
-- Verify byte-for-byte Java parity against a `wmdroid` checkout via `make check-sync WMDROID_DIR=../../wmdroid`.
+- Verify byte-for-byte parity (4 Java contracts + `cli/jx_vusb_proto.h`) against a `wmdroid` checkout via `make check-sync WMDROID_DIR=../../wmdroid`.
 - Never alter frozen Binder descriptors, transaction codes, `VUSB_CTL_MAGIC`, struct field layouts, or `PROTOCOL_VERSION = 1` semantics without a coordinated v2 protocol bump across both repos.
 
 ---
@@ -93,11 +97,11 @@ The 4 vendored Java contract files (`CompanionPackageVerifier.java`, `UsbBridgeL
 ```bash
 ./tools/check-arch.sh                 # 5-point static architecture & manifest hygiene gate
 make test                             # Pure-JVM UsbBridgeLogicTest (no android.jar)
-make test-cli                         # Host C11 CLI build + live SOCK_SEQPACKET/SCM_RIGHTS tests
+make test-cli                         # Host C11 CLI build + all 3 test suites (450 assertions, -Werror)
 make apk                              # Release APK (R8 shrunk, <= 100 KiB) + 7-point binary & signer gate
 make apk BUILD_TYPE=debug             # Debug APK (d8 --debug, unshrunk)
 make apk ORONIX_MAIN_APK=""           # Build without sibling wmdroid/build/oronix.apk signer comparison
 make verify-apk                       # Re-run 7-point binary gate on existing build/oronix-usbbridge.apk
-make check-sync WMDROID_DIR=...       # Verify 4 vendored contract files match wmdroid byte-for-byte
+make check-sync WMDROID_DIR=...       # Verify 4 Java contracts + jx_vusb_proto.h match wmdroid byte-for-byte
 make clean                            # Remove build/ and cli/ build artifacts
 ```

@@ -41,7 +41,7 @@ make apk BUILD_TYPE=debug
 # 5. 对现有 APK 重新运行 7 项二进制门禁
 make verify-apk
 
-# 6. 校验 4 个共享 Java 契约文件与 wmdroid 逐字节一致
+# 6. 校验 4 个共享 Java 契约文件与 jx_vusb_proto.h 和 wmdroid 逐字节一致
 make check-sync WMDROID_DIR=../../wmdroid
 
 # 7. 清理构建产物
