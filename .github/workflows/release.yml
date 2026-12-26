@@ -285,6 +285,7 @@ jobs:
           date_str = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
 
           entry = {
+              "id": "usbbridge",
               "packageName": pkg,
               "versionCode": ver_code,
               "versionName": ver_name,
@@ -292,6 +293,7 @@ jobs:
               "sizeBytes": size_bytes,
               "apkUrl": f"{repo_url}/releases/download/{tag}/{apk_name}",
               "releaseUrl": f"{repo_url}/releases/tag/{tag}",
+              "minHostVersionCode": 28,
               "protocolVersion": proto_ver,
               "date": date_str,
               "summary": {
