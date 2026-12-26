@@ -44,9 +44,12 @@ import today.honkai.oronix.usb.UsbBridgeProtocol;
 final class UsbBridgeHub {
     static final String ACTION_USB_PERMISSION = "today.honkai.oronix.usbbridge.USB_PERMISSION";
 
+    private static final String EXTRA_REQ_BUS = "today.honkai.oronix.usbbridge.REQ_BUS";
+    private static final String EXTRA_REQ_DEV = "today.honkai.oronix.usbbridge.REQ_DEV";
     private static final String PREFS_NAME = "usbbridge_prefs";
     private static final String KEY_POLICY = "policy";
     private static final long AUTO_PROMPT_DEBOUNCE_MS = 1500L;
+    private static final long ATTACH_NOTIFY_DEBOUNCE_MS = 500L;
 
     interface LocalListener {
         void onHubChanged();
@@ -100,6 +103,8 @@ final class UsbBridgeHub {
 
     private long lastAutoPromptKey = -1L;
     private long lastAutoPromptUptimeMs = 0L;
+    private long lastAttachNotifyKey = -1L;
+    private long lastAttachNotifyUptimeMs = 0L;
 
     private int activeSessionToken = 0;
     private int activeSessionUid = -1;
@@ -631,7 +636,11 @@ final class UsbBridgeHub {
                 } catch (Throwable ignored) {}
             }
         }
-        if (raw != null && raw.length > UsbBridgeLogic.MAX_RAW_DESC_BYTES) {
+        if (raw == null || raw.length < 18) {
+            /* Never cache missing/truncated descriptors so subsequent queries retry cleanly. */
+            return null;
+        }
+        if (raw.length > UsbBridgeLogic.MAX_RAW_DESC_BYTES) {
             byte[] trimmed = new byte[UsbBridgeLogic.MAX_RAW_DESC_BYTES];
             System.arraycopy(raw, 0, trimmed, 0, trimmed.length);
             raw = trimmed;
@@ -726,6 +735,35 @@ final class UsbBridgeHub {
                 return new UsbBridgeProtocol.OpenDeviceReply(
                     UsbBridgeLogic.OPEN_ERR_OPEN_FAILED, null);
             }
+            /* Opportunistically populate descriptorCache from the already-open connection if missed. */
+            long key = cacheKey(busNum, devNum, dev.getVendorId(), dev.getProductId());
+            boolean needCache;
+            synchronized (lock) {
+                needCache = !descriptorCache.containsKey(key);
+            }
+            if (needCache) {
+                try {
+                    byte[] rawDesc = conn.getRawDescriptors();
+                    if (rawDesc != null && rawDesc.length >= 18) {
+                        if (rawDesc.length > UsbBridgeLogic.MAX_RAW_DESC_BYTES) {
+                            byte[] trimmed = new byte[UsbBridgeLogic.MAX_RAW_DESC_BYTES];
+                            System.arraycopy(rawDesc, 0, trimmed, 0, trimmed.length);
+                            rawDesc = trimmed;
+                        }
+                        String ser = safeGetSerial(dev);
+                        if (ser.isEmpty()) {
+                            String cser = conn.getSerial();
+                            if (cser != null) {
+                                ser = UsbBridgeLogic.sanitizeSingleLine(
+                                    cser, UsbBridgeLogic.MAX_STRING_LEN);
+                            }
+                        }
+                        synchronized (lock) {
+                            descriptorCache.put(key, new CachedMeta(ser, rawDesc));
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
             ParcelFileDescriptor pfd = ParcelFileDescriptor.fromFd(rawFd);
             synchronized (lock) {
                 if (policy == UsbBridgeLogic.POLICY_OFF) {
@@ -753,39 +791,85 @@ final class UsbBridgeHub {
     /* ======================== USB LIFECYCLE EVENTS ======================== */
 
     void onUsbDeviceAttached(Context ctx, UsbDevice dev) {
+        onUsbDeviceAttached(ctx, dev, false);
+    }
+
+    void onUsbDeviceAttached(Context ctx, UsbDevice dev, boolean fromActivity) {
         init(ctx);
         UsbManager mgr = this.usbManager;
         refreshAttachedCount(mgr);
 
-        boolean shouldAutoPrompt = false;
+        /* Always verify an incoming UsbDevice against live UsbManager.getDeviceList() so an
+         * untrusted third-party caller launching exported UsbBridgeAttachActivity with a forged
+         * Parcelable extra cannot trigger permission prompts, open devices, or DoS IPC. */
         UsbBridgeLogic.BusDev bd = dev != null
             ? UsbBridgeLogic.parseBusDevFromDeviceName(dev.getDeviceName()) : null;
-        if (dev != null && bd != null && mgr != null && !safeHasPermission(mgr, dev)) {
-            long key = cacheKey(bd.bus, bd.dev, dev.getVendorId(), dev.getProductId());
-            long now = SystemClock.uptimeMillis();
-            synchronized (lock) {
-                if (policy == UsbBridgeLogic.POLICY_ALLOW_ATTACH
-                        && (key != lastAutoPromptKey || (now - lastAutoPromptUptimeMs) >= AUTO_PROMPT_DEBOUNCE_MS)) {
-                    lastAutoPromptKey = key;
-                    lastAutoPromptUptimeMs = now;
-                    shouldAutoPrompt = true;
-                }
+        UsbDevice liveDev = null;
+        if (dev != null && bd != null && mgr != null) {
+            UsbDevice candidate = findUsbDevice(mgr, bd.bus, bd.dev);
+            if (candidate != null
+                    && candidate.getVendorId() == dev.getVendorId()
+                    && candidate.getProductId() == dev.getProductId()) {
+                liveDev = candidate;
             }
-        } else if (dev != null && bd != null && mgr != null && safeHasPermission(mgr, dev)) {
-            warmCacheForDevice(mgr, dev, bd.bus, bd.dev);
+        }
+        if (fromActivity && liveDev == null) {
+            return;
         }
 
-        if (shouldAutoPrompt && appContext != null) {
+        int curPolicy;
+        synchronized (lock) {
+            curPolicy = policy;
+        }
+        if (curPolicy == UsbBridgeLogic.POLICY_OFF) {
+            notifyLocalListeners();
+            return;
+        }
+
+        boolean shouldAutoPrompt = false;
+        boolean shouldNotifyIpc = true;
+        if (liveDev != null && bd != null && mgr != null) {
+            long key = cacheKey(bd.bus, bd.dev, liveDev.getVendorId(), liveDev.getProductId());
+            long now = SystemClock.uptimeMillis();
+            if (fromActivity) {
+                synchronized (lock) {
+                    if (key == lastAttachNotifyKey
+                            && (now - lastAttachNotifyUptimeMs) < ATTACH_NOTIFY_DEBOUNCE_MS) {
+                        shouldNotifyIpc = false;
+                    } else {
+                        lastAttachNotifyKey = key;
+                        lastAttachNotifyUptimeMs = now;
+                    }
+                }
+            }
+            if (!safeHasPermission(mgr, liveDev)) {
+                synchronized (lock) {
+                    if (policy == UsbBridgeLogic.POLICY_ALLOW_ATTACH
+                            && (key != lastAutoPromptKey
+                                || (now - lastAutoPromptUptimeMs) >= AUTO_PROMPT_DEBOUNCE_MS)) {
+                        lastAutoPromptKey = key;
+                        lastAutoPromptUptimeMs = now;
+                        shouldAutoPrompt = true;
+                    }
+                }
+            } else {
+                warmCacheForDevice(mgr, liveDev, bd.bus, bd.dev);
+            }
+        }
+
+        if (shouldAutoPrompt && appContext != null && liveDev != null) {
             try {
                 PendingIntent pi = buildPermissionPendingIntent(appContext, bd.bus, bd.dev);
-                mgr.requestPermission(dev, pi);
+                mgr.requestPermission(liveDev, pi);
             } catch (Throwable ignored) {}
         }
 
-        SessionSnapshot snap = snapshotActiveSession();
-        if (snap != null) {
-            sendDevicesChangedSafe(
-                snap.cb, snap.token, snap.statusFlags, UsbBridgeLogic.REASON_ATTACHED);
+        if (shouldNotifyIpc) {
+            SessionSnapshot snap = snapshotActiveSession();
+            if (snap != null) {
+                sendDevicesChangedSafe(
+                    snap.cb, snap.token, snap.statusFlags, UsbBridgeLogic.REASON_ATTACHED);
+            }
         }
         notifyLocalListeners();
     }
@@ -819,6 +903,13 @@ final class UsbBridgeHub {
 
         UsbBridgeLogic.BusDev bd = dev != null
             ? UsbBridgeLogic.parseBusDevFromDeviceName(dev.getDeviceName()) : null;
+        if (bd == null) {
+            int reqBus = intent.getIntExtra(EXTRA_REQ_BUS, -1);
+            int reqDev = intent.getIntExtra(EXTRA_REQ_DEV, -1);
+            if (UsbBridgeLogic.isValidBusDev(reqBus, reqDev)) {
+                bd = new UsbBridgeLogic.BusDev(reqBus, reqDev);
+            }
+        }
         if (dev != null && bd != null && mgr != null) {
             if (granted) {
                 warmCacheForDevice(mgr, dev, bd.bus, bd.dev);
@@ -899,6 +990,8 @@ final class UsbBridgeHub {
             Context app, int busNum, int devNum) {
         Intent permIntent = new Intent(ACTION_USB_PERMISSION);
         permIntent.setPackage(app.getPackageName());
+        permIntent.putExtra(EXTRA_REQ_BUS, busNum);
+        permIntent.putExtra(EXTRA_REQ_DEV, devNum);
         int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= 31) {
             piFlags |= PendingIntent.FLAG_MUTABLE;

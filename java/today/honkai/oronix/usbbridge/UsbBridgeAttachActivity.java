@@ -23,7 +23,7 @@ public final class UsbBridgeAttachActivity extends Activity {
         Intent intent = getIntent();
         if (intent != null && UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())) {
             UsbDevice dev = UsbBridgeHub.extractUsbDeviceExtra(intent);
-            hub.onUsbDeviceAttached(this, dev);
+            hub.onUsbDeviceAttached(this, dev, true);
         }
         finish();
         disableCloseTransition();

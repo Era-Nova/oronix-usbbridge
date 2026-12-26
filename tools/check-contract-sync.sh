@@ -48,8 +48,20 @@ for rel in "${CONTRACT_FILES[@]}"; do
     fi
 done
 
+if [ -f "cli/jx_vusb_proto.h" ] && [ -f "$WMDROID_DIR/janux/include/jx_vusb_proto.h" ]; then
+    if diff -u "$WMDROID_DIR/janux/include/jx_vusb_proto.h" "cli/jx_vusb_proto.h"; then
+        echo "  [PASS] cli/jx_vusb_proto.h == janux/include/jx_vusb_proto.h"
+    else
+        echo "  [FAIL] Native protocol header drift detected in cli/jx_vusb_proto.h" >&2
+        DRIFTED=$((DRIFTED + 1))
+    fi
+else
+    echo "  [FAIL] Missing jx_vusb_proto.h on one or both sides" >&2
+    DRIFTED=$((DRIFTED + 1))
+fi
+
 if [ "$DRIFTED" -gt 0 ]; then
     echo "=== Contract sync FAILED ($DRIFTED file(s) drifted or missing) ===" >&2
     exit 1
 fi
-echo "=== Contract sync PASSED (${#CONTRACT_FILES[@]}/${#CONTRACT_FILES[@]} files identical) ==="
+echo "=== Contract sync PASSED (${#CONTRACT_FILES[@]} Java + 1 C header identical) ==="

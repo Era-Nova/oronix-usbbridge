@@ -1,6 +1,15 @@
 #ifndef JX_VUSB_PROTO_H
 #define JX_VUSB_PROTO_H
 
+/*
+ * Frozen wire contract shared between:
+ *   - janux/src/jx_vusb.c (freestanding -nostdlib guest syscall interceptor)
+ *   - wmdroid UsbServer.java (via PtyBridge SOCK_SEQPACKET + SCM_RIGHTS helpers)
+ *   - oronix-usbbridge/cli/oronix-usb.c (standalone Linux CLI)
+ *
+ * Keep this header freestanding-safe: depend only on <stdint.h>.
+ * Zero static pointers or relocatable globals (janux requires zero relocs).
+ */
 #include <stdint.h>
 
 #define VUSB_CTL_MAGIC          0x55534231U /* "USB1" */
@@ -39,6 +48,9 @@ struct vusb_ctl_resp {
     int32_t  err;         /* 0 on success, negative Linux errno on error */
     uint32_t payload_len; /* trailing UTF-8 payload bytes (<= VUSB_MAX_PAYLOAD_LEN) */
 };
+
+_Static_assert(sizeof(struct vusb_ctl_req) == 16, "vusb_ctl_req must be 16B");
+_Static_assert(sizeof(struct vusb_ctl_resp) == 16, "vusb_ctl_resp must be 16B");
 
 static inline uint32_t vusb_dev_minor(uint16_t bus, uint16_t dev) {
     return (uint32_t)(bus - 1U) * 128U + (uint32_t)(dev - 1U);

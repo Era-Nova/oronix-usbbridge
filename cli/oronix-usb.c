@@ -206,6 +206,12 @@ static int vusb_exchange(
     int saved_errno = errno;
     close(sfd);
 
+    if (n < 0) {
+        free(buf);
+        fprintf(stderr, "oronix-usb: recvmsg() failed: %s\n", strerror(saved_errno));
+        return -1;
+    }
+
     int recv_fd = -1;
     for (struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
          cmsg != NULL;
@@ -226,13 +232,6 @@ static int vusb_exchange(
                 }
             }
         }
-    }
-
-    if (n < 0) {
-        if (recv_fd >= 0) close(recv_fd);
-        free(buf);
-        fprintf(stderr, "oronix-usb: recvmsg() failed: %s\n", strerror(saved_errno));
-        return -1;
     }
 
     if ((msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) != 0 ||
