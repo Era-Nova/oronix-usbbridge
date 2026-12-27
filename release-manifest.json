@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-27T06:01:18Z",
+  "id": "usbbridge",
+  "packageName": "today.honkai.oronix.usbbridge",
+  "versionCode": 2,
+  "versionName": "1.1.0",
+  "sha256": "480537458daeb283cee9942d3069fc6c9608d364031062b7183d318688947894",
+  "sizeBytes": 136041,
+  "apkUrl": "https://github.com/Era-Nova/oronix-usbbridge/releases/download/v1.1.0/oronix-usbbridge-v1.1.0.apk",
+  "releaseUrl": "https://github.com/Era-Nova/oronix-usbbridge/releases/tag/v1.1.0",
+  "minHostVersionCode": 28,
+  "protocolVersion": 1,
+  "date": "2026-12-27",
+  "summary": {
+    "en": "Oronix UsbBridge v1.1.0",
+    "zh-CN": "Oronix UsbBridge v1.1.0"
+  }
+}
