@@ -552,7 +552,11 @@ static int cmd_exec(
     return (exec_errno == ENOENT) ? 127 : 126;
 }
 
+#ifdef ORONIX_USB_MULTICALL
+int oronix_usb_main(int argc, char **argv) {
+#else
 int main(int argc, char **argv) {
+#endif
     const char *env_sock = getenv("ORONIX_USB_SOCK");
     const char *sock_path = (env_sock && env_sock[0] != '\0') ? env_sock : VUSB_DEFAULT_GUEST_SOCK;
 

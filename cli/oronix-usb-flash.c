@@ -1268,7 +1268,11 @@ enum flash_mode {
     MODE_WRITE
 };
 
+#ifdef ORONIX_USB_MULTICALL
+int oronix_usb_flash_main(int argc, char **argv) {
+#else
 int main(int argc, char **argv) {
+#endif
     enum flash_mode mode = MODE_NONE;
     const char *dev_path = NULL;
     const char *out_path = NULL;

@@ -18,7 +18,9 @@ Gates enforced:
   5. DEX purity (type_ids): zero Landroidx/, zero AlertDialog/Spinner, zero
      unexpected Ltoday/honkai/oronix/ refs outside usbbridge/, usb/UsbBridge*,
      core/CompanionPackageVerifier
-  6. APK size ceiling (<= --max-bytes when > 0; default 102,400 B / 100 KiB)
+  6. Static companion CLI asset (`assets/bin/arm64-v8a/oronix-usb-tools`):
+     present in APK (DEFLATE), valid ELF64 little-endian EM_AARCH64 (183),
+     0 PT_INTERP, 0 DT_NEEDED (APK size ceiling removed)
   7. Single-signer certificate SHA-256 verification via `apksigner verify`
      (reject multi-signer; optionally match --match-signer-apk and/or
      --expected-signer-sha256)
@@ -38,6 +40,7 @@ EXPECTED_PKG = "today.honkai.oronix.usbbridge"
 EXPECTED_HOST_PKG = "today.honkai.oronix"
 PROTOCOL_VERSION_META = "today.honkai.oronix.usbbridge.PROTOCOL_VERSION"
 USB_FILTER_XML_PATH = "res/xml/usb_device_filter.xml"
+USB_TOOLS_ASSET_PATH = "assets/bin/arm64-v8a/oronix-usb-tools"
 USB_ATTACH_META = "android.hardware.usb.action.USB_DEVICE_ATTACHED"
 MIN_VERSION_CODE = 1
 EXPECTED_MIN_SDK = 29
@@ -363,6 +366,81 @@ def is_allowed_oronix_type(base_desc):
     return False
 
 
+def verify_static_aarch64_elf64(data, label):
+    """Pure-Python ELF64 static-binary validator (EM_AARCH64, 0 PT_INTERP, 0 DT_NEEDED)."""
+    if len(data) < 64:
+        raise ValueError(f"{label}: truncated ELF64 header ({len(data)} bytes)")
+    if data[:4] != b"\x7fELF":
+        raise ValueError(f"{label}: invalid ELF magic {data[:4]!r}")
+    if data[4] != 2:
+        raise ValueError(f"{label}: expected ELFCLASS64 (2), got {data[4]}")
+    if data[5] != 1:
+        raise ValueError(f"{label}: expected ELFDATA2LSB (1), got {data[5]}")
+
+    e_type, e_machine = struct.unpack_from("<HH", data, 16)
+    if e_machine != 183:
+        raise ValueError(f"{label}: expected EM_AARCH64 (183), got {e_machine}")
+    if e_type not in (2, 3):
+        raise ValueError(f"{label}: expected ET_EXEC (2) or ET_DYN (3), got {e_type}")
+
+    e_phoff, e_shoff = struct.unpack_from("<QQ", data, 32)
+    e_phentsize, e_phnum, e_shentsize, e_shnum = struct.unpack_from("<HHHH", data, 54)
+    if e_phnum == 0 or e_phentsize < 56:
+        raise ValueError(f"{label}: missing/invalid program header table (phnum={e_phnum}, phentsize={e_phentsize})")
+    if e_phoff + e_phnum * e_phentsize > len(data):
+        raise ValueError(f"{label}: program header table out of bounds")
+
+    pt_load = 0
+    pt_interp = 0
+    dt_needed = 0
+
+    def scan_dynamic_table(off, size, src_desc):
+        nonlocal dt_needed
+        if off + size > len(data):
+            raise ValueError(f"{label}: {src_desc} out of bounds")
+        pos = off
+        end = off + size
+        while pos + 16 <= end:
+            d_tag, _d_val = struct.unpack_from("<qQ", data, pos)
+            pos += 16
+            if d_tag == 0:  # DT_NULL
+                break
+            if d_tag == 1:  # DT_NEEDED
+                dt_needed += 1
+
+    for i in range(e_phnum):
+        p_off = e_phoff + i * e_phentsize
+        p_type, _p_flags, seg_off, _vaddr, _paddr, seg_filesz, _memsz, _align = struct.unpack_from(
+            "<IIQQQQQQ", data, p_off
+        )
+        if p_type == 1:  # PT_LOAD
+            pt_load += 1
+        elif p_type == 3:  # PT_INTERP
+            pt_interp += 1
+        elif p_type == 2:  # PT_DYNAMIC
+            scan_dynamic_table(seg_off, seg_filesz, "PT_DYNAMIC")
+
+    if e_shoff > 0 and e_shnum > 0 and e_shentsize >= 64:
+        if e_shoff + e_shnum * e_shentsize > len(data):
+            raise ValueError(f"{label}: section header table out of bounds")
+        for i in range(e_shnum):
+            sh_off = e_shoff + i * e_shentsize
+            _sh_name, sh_type, _sh_flags, _sh_addr, sec_off, sec_size = struct.unpack_from(
+                "<IIQQQQ", data, sh_off
+            )
+            if sh_type == 6:  # SHT_DYNAMIC
+                scan_dynamic_table(sec_off, sec_size, "SHT_DYNAMIC")
+
+    if pt_load < 1:
+        raise ValueError(f"{label}: missing PT_LOAD segments")
+    if pt_interp != 0:
+        raise ValueError(f"{label}: forbidden PT_INTERP count={pt_interp} (must be static)")
+    if dt_needed != 0:
+        raise ValueError(f"{label}: forbidden DT_NEEDED count={dt_needed} (must have 0 shared libs)")
+
+    return "ET_DYN" if e_type == 3 else "ET_EXEC"
+
+
 def main():
     parser = argparse.ArgumentParser(description="Verify Oronix UsbBridge APK against 7 binary gates.")
     parser.add_argument("--apk", required=True, help="Path to built oronix-usbbridge.apk")
@@ -371,7 +449,7 @@ def main():
     parser.add_argument("--dexdump", required=True, help="Path to Android build-tools dexdump")
     parser.add_argument("--match-signer-apk", default="", help="Optional reference APK whose signer SHA-256 must match")
     parser.add_argument("--expected-signer-sha256", default="", help="Optional expected 64-hex signer certificate SHA-256")
-    parser.add_argument("--max-bytes", type=int, default=102400, help="Maximum allowed APK size in bytes (default 102400; 0 disables)")
+    parser.add_argument("--max-bytes", type=int, default=0, help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     if not os.path.isfile(args.apk):
@@ -685,14 +763,39 @@ def main():
         )
 
     # ------------------------------------------------------------------
-    # Gate 6: APK size ceiling
+    # Gate 6: Static aarch64-musl asset verification (no APK size ceiling)
     # ------------------------------------------------------------------
     apk_size = os.path.getsize(args.apk)
-    if args.max_bytes > 0 and apk_size > args.max_bytes:
-        report_fail(f"6. APK size {apk_size:,} B exceeds ceiling {args.max_bytes:,} B")
+    g6_errs = []
+    asset_info = None
+    asset_data = None
+    with zipfile.ZipFile(args.apk, "r") as zf:
+        for info in zf.infolist():
+            if info.filename == USB_TOOLS_ASSET_PATH:
+                asset_info = info
+                asset_data = zf.read(info.filename)
+                break
+
+    elf_kind = ""
+    if asset_info is None or asset_data is None:
+        g6_errs.append(f"Missing required static binary asset: {USB_TOOLS_ASSET_PATH}")
     else:
-        cap_desc = f"<= {args.max_bytes:,} B" if args.max_bytes > 0 else "unbounded"
-        report_pass(f"6. APK size {apk_size:,} B ({cap_desc})")
+        if asset_info.compress_type != zipfile.ZIP_DEFLATED:
+            g6_errs.append(f"{USB_TOOLS_ASSET_PATH} must be DEFLATE compressed (got compress_type={asset_info.compress_type})")
+        try:
+            elf_kind = verify_static_aarch64_elf64(asset_data, USB_TOOLS_ASSET_PATH)
+        except Exception as e:
+            g6_errs.append(str(e))
+
+    if g6_errs:
+        for e in g6_errs:
+            report_fail(f"6. Static asset gate violated: {e}")
+    else:
+        report_pass(
+            f"6. Static asset {USB_TOOLS_ASSET_PATH} verified "
+            f"(ELF64 LE EM_AARCH64 {elf_kind}, 0 PT_INTERP, 0 DT_NEEDED, "
+            f"{len(asset_data):,} B raw / {asset_info.compress_size:,} B deflate; APK {apk_size:,} B)"
+        )
 
     # ------------------------------------------------------------------
     # Gate 7: Single-signer certificate SHA-256 verification

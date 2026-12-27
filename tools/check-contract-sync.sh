@@ -48,20 +48,29 @@ for rel in "${CONTRACT_FILES[@]}"; do
     fi
 done
 
-if [ -f "cli/jx_vusb_proto.h" ] && [ -f "$WMDROID_DIR/janux/include/jx_vusb_proto.h" ]; then
-    if diff -u "$WMDROID_DIR/janux/include/jx_vusb_proto.h" "cli/jx_vusb_proto.h"; then
-        echo "  [PASS] cli/jx_vusb_proto.h == janux/include/jx_vusb_proto.h"
+PROTO_HEADERS=(
+    "jx_vusb_proto.h"
+    "jx_vtty_proto.h"
+)
+
+for hdr in "${PROTO_HEADERS[@]}"; do
+    local_hdr="cli/$hdr"
+    upstream_hdr="$WMDROID_DIR/janux/include/$hdr"
+    if [ -f "$local_hdr" ] && [ -f "$upstream_hdr" ]; then
+        if diff -u "$upstream_hdr" "$local_hdr"; then
+            echo "  [PASS] $local_hdr == janux/include/$hdr"
+        else
+            echo "  [FAIL] Native protocol header drift detected in $local_hdr" >&2
+            DRIFTED=$((DRIFTED + 1))
+        fi
     else
-        echo "  [FAIL] Native protocol header drift detected in cli/jx_vusb_proto.h" >&2
+        echo "  [FAIL] Missing $hdr on one or both sides" >&2
         DRIFTED=$((DRIFTED + 1))
     fi
-else
-    echo "  [FAIL] Missing jx_vusb_proto.h on one or both sides" >&2
-    DRIFTED=$((DRIFTED + 1))
-fi
+done
 
 if [ "$DRIFTED" -gt 0 ]; then
     echo "=== Contract sync FAILED ($DRIFTED file(s) drifted or missing) ===" >&2
     exit 1
 fi
-echo "=== Contract sync PASSED (${#CONTRACT_FILES[@]} Java + 1 C header identical) ==="
+echo "=== Contract sync PASSED (${#CONTRACT_FILES[@]} Java + ${#PROTO_HEADERS[@]} C headers identical) ==="

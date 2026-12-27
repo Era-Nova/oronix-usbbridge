@@ -8,8 +8,29 @@ BUILD_TYPE ?= release
 USE_R8 ?= $(if $(filter release,$(BUILD_TYPE)),1,0)
 ORONIX_MAIN_APK ?= ../../wmdroid/build/oronix.apk
 EXPECTED_SIGNER_SHA256 ?=
-MAX_APK_BYTES ?= $(if $(filter release,$(BUILD_TYPE)),102400,0)
 WMDROID_DIR ?= ../../wmdroid
+
+MUSL_CC ?= $(shell \
+	if command -v aarch64-linux-musl-gcc >/dev/null 2>&1; then command -v aarch64-linux-musl-gcc; \
+	elif command -v aarch64-unknown-linux-musl-gcc >/dev/null 2>&1; then command -v aarch64-unknown-linux-musl-gcc; \
+	elif [ -n "$$(ls -1 /nix/store/*-aarch64-unknown-linux-musl-gcc-wrapper-*/bin/aarch64-unknown-linux-musl-gcc 2>/dev/null | head -n 1)" ]; then ls -1 /nix/store/*-aarch64-unknown-linux-musl-gcc-wrapper-*/bin/aarch64-unknown-linux-musl-gcc 2>/dev/null | sort -V | tail -n 1; \
+	elif [ "$$(uname -m)" = "aarch64" ] && command -v musl-gcc >/dev/null 2>&1; then command -v musl-gcc; \
+	elif command -v zig >/dev/null 2>&1; then printf '%s' "zig cc -target aarch64-linux-musl"; \
+	fi)
+MUSL_STRIP ?= $(shell \
+	cc_bin="$(firstword $(MUSL_CC))"; \
+	cc_dir="$$(dirname "$$cc_bin" 2>/dev/null || true)"; \
+	cand="$$(printf '%s' "$$cc_bin" | sed 's|-gcc$$|-strip|')"; \
+	if [ -n "$$cand" ] && [ "$$cand" != "$$cc_bin" ] && [ -x "$$cand" ]; then printf '%s' "$$cand"; \
+	elif [ -n "$$cc_dir" ] && [ -x "$$cc_dir/aarch64-unknown-linux-musl-strip" ]; then printf '%s' "$$cc_dir/aarch64-unknown-linux-musl-strip"; \
+	elif [ -n "$$cc_dir" ] && [ -x "$$cc_dir/aarch64-linux-musl-strip" ]; then printf '%s' "$$cc_dir/aarch64-linux-musl-strip"; \
+	elif command -v aarch64-linux-musl-strip >/dev/null 2>&1; then command -v aarch64-linux-musl-strip; \
+	elif command -v aarch64-unknown-linux-musl-strip >/dev/null 2>&1; then command -v aarch64-unknown-linux-musl-strip; \
+	elif command -v llvm-strip >/dev/null 2>&1; then command -v llvm-strip; \
+	fi)
+USB_TOOLS_ASSET := build/assets/bin/arm64-v8a/oronix-usb-tools
+USB_TOOLS_CFLAGS := -std=c11 -Os -fPIE -ffunction-sections -fdata-sections -Wall -Wextra -Werror
+USB_TOOLS_LDFLAGS := -static-pie -Wl,--gc-sections
 
 KEYSTORE_PROPERTIES ?=
 KEYSTORE ?=
@@ -35,7 +56,7 @@ endif
 
 JAVA_PATH_PREFIX := $(if $(JAVA_HOME),$(JAVA_HOME)/bin:,)
 
-.PHONY: all check-arch check-sync test cli test-cli apk verify-apk clean
+.PHONY: all check-arch check-sync test cli test-cli usb-tools-asset apk verify-apk clean
 
 all: test test-cli
 
@@ -77,7 +98,28 @@ cli:
 test-cli:
 	$(MAKE) -C cli test
 
-apk: check-arch
+usb-tools-asset:
+	@if [ -z "$(strip $(MUSL_CC))" ]; then \
+		echo "ERROR: no aarch64-linux-musl compiler found (set MUSL_CC=... or install aarch64-linux-musl-gcc / zig)" >&2; \
+		exit 1; \
+	fi
+	@rm -rf build/usb-tools-obj "$(USB_TOOLS_ASSET)"
+	@mkdir -p build/usb-tools-obj "$$(dirname "$(USB_TOOLS_ASSET)")"
+	$(MUSL_CC) $(USB_TOOLS_CFLAGS) -DORONIX_USB_MULTICALL -c -o build/usb-tools-obj/oronix_usb.o cli/oronix-usb.c
+	$(MUSL_CC) $(USB_TOOLS_CFLAGS) -pthread -DORONIX_USB_MULTICALL -c -o build/usb-tools-obj/oronix_usb_serial.o cli/oronix-usb-serial.c
+	$(MUSL_CC) $(USB_TOOLS_CFLAGS) -DORONIX_USB_MULTICALL -c -o build/usb-tools-obj/oronix_usb_flash.o cli/oronix-usb-flash.c
+	$(MUSL_CC) $(USB_TOOLS_CFLAGS) -c -o build/usb-tools-obj/main.o cli/oronix_usb_tools_main.c
+	$(MUSL_CC) $(USB_TOOLS_CFLAGS) $(USB_TOOLS_LDFLAGS) -pthread -o "$(USB_TOOLS_ASSET)" \
+		build/usb-tools-obj/oronix_usb.o \
+		build/usb-tools-obj/oronix_usb_serial.o \
+		build/usb-tools-obj/oronix_usb_flash.o \
+		build/usb-tools-obj/main.o
+	@if [ -n "$(strip $(MUSL_STRIP))" ]; then \
+		"$(MUSL_STRIP)" --strip-all "$(USB_TOOLS_ASSET)"; \
+	fi
+	@ls -lh "$(USB_TOOLS_ASSET)"
+
+apk: check-arch usb-tools-asset
 	@test -x "$(BUILD_TOOLS)/aapt2" || { echo "ERROR: aapt2 not found under BUILD_TOOLS=$(BUILD_TOOLS)" >&2; exit 1; }
 	@test -x "$(BUILD_TOOLS)/zipalign" || { echo "ERROR: zipalign not found under BUILD_TOOLS=$(BUILD_TOOLS)" >&2; exit 1; }
 	@test -x "$(BUILD_TOOLS)/apksigner" || { echo "ERROR: apksigner not found under BUILD_TOOLS=$(BUILD_TOOLS)" >&2; exit 1; }
@@ -108,16 +150,19 @@ else
 		--lib "$(ANDROID_JAR)" --output build/dex $$(find build/classes -name '*.class' | sort)
 endif
 	python3 -c 'import os, re, sys, zipfile; \
-		base, dex_dir = sys.argv[1:3]; \
+		base, dex_dir, tools_bin = sys.argv[1:4]; \
 		dex_files = sorted(f for f in os.listdir(dex_dir) if re.fullmatch(r"classes[0-9]*\.dex", f)); \
 		assert dex_files, f"ERROR: no classes*.dex produced in {dex_dir}"; \
+		assert os.path.isfile(tools_bin), f"ERROR: missing usb-tools asset: {tools_bin}"; \
+		asset_entry = "assets/bin/arm64-v8a/oronix-usb-tools"; \
 		tmp = base + ".tmp"; \
 		zin = zipfile.ZipFile(base, "r"); \
 		zout = zipfile.ZipFile(tmp, "w"); \
-		[zout.writestr(zipfile.ZipInfo(i.filename, (1980,1,1,0,0,0)), zin.read(i.filename), compress_type=i.compress_type, compresslevel=(9 if i.compress_type == zipfile.ZIP_DEFLATED else None)) for i in zin.infolist() if not re.fullmatch(r"classes[0-9]*\.dex", i.filename) and not i.filename.startswith("lib/")]; \
+		[zout.writestr(zipfile.ZipInfo(i.filename, (1980,1,1,0,0,0)), zin.read(i.filename), compress_type=i.compress_type, compresslevel=(9 if i.compress_type == zipfile.ZIP_DEFLATED else None)) for i in zin.infolist() if not re.fullmatch(r"classes[0-9]*\.dex", i.filename) and not i.filename.startswith("lib/") and i.filename != asset_entry]; \
 		[zout.writestr(zipfile.ZipInfo(f, (1980,1,1,0,0,0)), open(os.path.join(dex_dir, f), "rb").read(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9) for f in dex_files]; \
+		zout.writestr(zipfile.ZipInfo(asset_entry, (1980,1,1,0,0,0)), open(tools_bin, "rb").read(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9); \
 		zin.close(); zout.close(); os.replace(tmp, base)' \
-		build/base.apk build/dex
+		build/base.apk build/dex "$(USB_TOOLS_ASSET)"
 	"$(BUILD_TOOLS)/zipalign" $(ZIPALIGN_FLAGS) build/base.apk build/aligned.apk
 	@KEYSTORE_PROPERTIES="$(KEYSTORE_PROPERTIES)" \
 	KEYSTORE="$(KEYSTORE)" \
@@ -135,8 +180,7 @@ verify-apk:
 		--apksigner "$(BUILD_TOOLS)/apksigner" \
 		--dexdump "$(BUILD_TOOLS)/dexdump" \
 		$(if $(strip $(ORONIX_MAIN_APK)),$(if $(wildcard $(ORONIX_MAIN_APK)),--match-signer-apk "$(ORONIX_MAIN_APK)",),) \
-		$(if $(EXPECTED_SIGNER_SHA256),--expected-signer-sha256 "$(EXPECTED_SIGNER_SHA256)",) \
-		--max-bytes "$(MAX_APK_BYTES)"
+		$(if $(EXPECTED_SIGNER_SHA256),--expected-signer-sha256 "$(EXPECTED_SIGNER_SHA256)",)
 
 clean:
 	rm -rf build

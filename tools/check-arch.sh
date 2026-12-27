@@ -415,6 +415,15 @@ try:
 except Exception as e:
     errs.append(f"Failed to read cli/jx_vusb_proto.h: {e}")
 
+try:
+    with open("cli/jx_vtty_proto.h", "r", encoding="utf-8") as fh:
+        vhdr = fh.read()
+    for token in ("0x54545931U", "VTTY_PROTO_VER", "VTTY_GUEST_DIR", "VTTY_CMD_FLOCK", "vtty_open_ack", "vtty_ctl_req", "vtty_ctl_resp"):
+        if token not in vhdr:
+            errs.append(f"cli/jx_vtty_proto.h missing expected symbol: {token}")
+except Exception as e:
+    errs.append(f"Failed to read cli/jx_vtty_proto.h: {e}")
+
 for err in errs:
     print(err)
 sys.exit(1 if errs else 0)
