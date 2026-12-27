@@ -107,7 +107,8 @@ test-cli:
 	$(MAKE) -C cli test
 
 usb-tools-asset:
-	@if [ -n "$(strip $(PREBUILT_USB_TOOLS_ASSET))" ]; then \
+	@set -eu; \
+	if [ -n "$(strip $(PREBUILT_USB_TOOLS_ASSET))" ]; then \
 		if [ ! -r "$(PREBUILT_USB_TOOLS_ASSET)" ]; then \
 			echo "ERROR: PREBUILT_USB_TOOLS_ASSET not readable: $(PREBUILT_USB_TOOLS_ASSET)" >&2; \
 			exit 1; \
@@ -124,13 +125,25 @@ usb-tools-asset:
 			echo "ERROR: no aarch64-linux-musl compiler found (set MUSL_CC=... or PREBUILT_USB_TOOLS_ASSET=... or install aarch64-linux-musl-gcc / musl-gcc / zig)" >&2; \
 			exit 1; \
 		fi; \
-		rm -rf build/usb-tools-obj "$(USB_TOOLS_ASSET)"; \
+		rm -rf build/usb-tools-obj build/usb-tools-inc "$(USB_TOOLS_ASSET)"; \
 		mkdir -p build/usb-tools-obj "$$(dirname "$(USB_TOOLS_ASSET)")"; \
-		$(MUSL_CC) $(USB_TOOLS_CFLAGS) -DORONIX_USB_MULTICALL -c -o build/usb-tools-obj/oronix_usb.o cli/oronix-usb.c; \
-		$(MUSL_CC) $(USB_TOOLS_CFLAGS) -pthread -DORONIX_USB_MULTICALL -c -o build/usb-tools-obj/oronix_usb_serial.o cli/oronix-usb-serial.c; \
-		$(MUSL_CC) $(USB_TOOLS_CFLAGS) -pthread -c -o build/usb-tools-obj/vtty_daemon.o cli/vtty_daemon.c; \
-		$(MUSL_CC) $(USB_TOOLS_CFLAGS) -DORONIX_USB_MULTICALL -c -o build/usb-tools-obj/oronix_usb_flash.o cli/oronix-usb-flash.c; \
-		$(MUSL_CC) $(USB_TOOLS_CFLAGS) -c -o build/usb-tools-obj/main.o cli/oronix_usb_tools_main.c; \
+		EXTRA_INC=""; \
+		if [ "$(USB_TOOLS_CC_BASE)" = "musl-gcc" ]; then \
+			mkdir -p build/usb-tools-inc; \
+			if [ -d /usr/include/linux ]; then ln -s /usr/include/linux build/usb-tools-inc/linux; fi; \
+			if [ -d /usr/include/asm-generic ]; then ln -s /usr/include/asm-generic build/usb-tools-inc/asm-generic; fi; \
+			if [ -d /usr/include/aarch64-linux-gnu/asm ]; then \
+				ln -s /usr/include/aarch64-linux-gnu/asm build/usb-tools-inc/asm; \
+			elif [ -d /usr/include/asm ]; then \
+				ln -s /usr/include/asm build/usb-tools-inc/asm; \
+			fi; \
+			EXTRA_INC="-idirafter build/usb-tools-inc"; \
+		fi; \
+		$(MUSL_CC) $(USB_TOOLS_CFLAGS) $$EXTRA_INC -DORONIX_USB_MULTICALL -c -o build/usb-tools-obj/oronix_usb.o cli/oronix-usb.c; \
+		$(MUSL_CC) $(USB_TOOLS_CFLAGS) $$EXTRA_INC -pthread -DORONIX_USB_MULTICALL -c -o build/usb-tools-obj/oronix_usb_serial.o cli/oronix-usb-serial.c; \
+		$(MUSL_CC) $(USB_TOOLS_CFLAGS) $$EXTRA_INC -pthread -c -o build/usb-tools-obj/vtty_daemon.o cli/vtty_daemon.c; \
+		$(MUSL_CC) $(USB_TOOLS_CFLAGS) $$EXTRA_INC -DORONIX_USB_MULTICALL -c -o build/usb-tools-obj/oronix_usb_flash.o cli/oronix-usb-flash.c; \
+		$(MUSL_CC) $(USB_TOOLS_CFLAGS) $$EXTRA_INC -c -o build/usb-tools-obj/main.o cli/oronix_usb_tools_main.c; \
 		$(MUSL_CC) $(USB_TOOLS_CFLAGS) $(USB_TOOLS_LDFLAGS) -pthread -o "$(USB_TOOLS_ASSET)" \
 			build/usb-tools-obj/oronix_usb.o \
 			build/usb-tools-obj/oronix_usb_serial.o \
