@@ -3,7 +3,7 @@
 All notable changes to **Oronix UsbBridge** (`today.honkai.oronix.usbbridge`) are documented in this file.
 Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag (publishing only top-level `- ...` summary bullets to GitHub Releases and Telegram while keeping indented `  - ...` details here).
 
-## Unreleased
+## v1.1.0 (2026-12-27)
 
 ### 中文
 

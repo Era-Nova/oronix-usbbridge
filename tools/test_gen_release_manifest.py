@@ -89,9 +89,13 @@ class TestGenReleaseManifest(unittest.TestCase):
         )
 
     def test_generate_from_repo_android_manifest_schema_v1(self):
+        repo_meta = MOD.parse_android_manifest(REPO_MANIFEST_PATH)
+        repo_vn = repo_meta["versionName"]
+        repo_tag = f"v{repo_vn}"
         apk_bytes = b"PK\x03\x04fake-signed-usbbridge-apk-payload" * 16
         expected_sha = hashlib.sha256(apk_bytes).hexdigest()
-        apk_path = self._write_file("oronix-usbbridge-v1.0.0.apk", apk_bytes)
+        apk_name = f"oronix-usbbridge-{repo_tag}.apk"
+        apk_path = self._write_file(apk_name, apk_bytes)
         out_path = os.path.join(self.tmpdir, "build", "release-manifest.json")
 
         res = self._run_cli(
@@ -100,7 +104,7 @@ class TestGenReleaseManifest(unittest.TestCase):
             "--apk",
             apk_path,
             "--tag",
-            "v1.0.0",
+            repo_tag,
             "--repo-url",
             "https://github.com/Era-Nova/oronix-usbbridge/",
             "--now",
@@ -140,18 +144,18 @@ class TestGenReleaseManifest(unittest.TestCase):
         self.assertEqual(data["generatedAt"], "2026-12-26T06:58:58Z")
         self.assertEqual(data["id"], "usbbridge")
         self.assertEqual(data["packageName"], "today.honkai.oronix.usbbridge")
-        self.assertEqual(data["versionCode"], 1)
-        self.assertEqual(data["versionName"], "1.0.0")
+        self.assertEqual(data["versionCode"], repo_meta["versionCode"])
+        self.assertEqual(data["versionName"], repo_vn)
         self.assertEqual(data["sha256"], expected_sha)
         self.assertRegex(data["sha256"], r"^[0-9a-f]{64}$")
         self.assertEqual(data["sizeBytes"], len(apk_bytes))
         self.assertEqual(
             data["apkUrl"],
-            "https://github.com/Era-Nova/oronix-usbbridge/releases/download/v1.0.0/oronix-usbbridge-v1.0.0.apk",
+            f"https://github.com/Era-Nova/oronix-usbbridge/releases/download/{repo_tag}/{apk_name}",
         )
         self.assertEqual(
             data["releaseUrl"],
-            "https://github.com/Era-Nova/oronix-usbbridge/releases/tag/v1.0.0",
+            f"https://github.com/Era-Nova/oronix-usbbridge/releases/tag/{repo_tag}",
         )
         self.assertEqual(data["minHostVersionCode"], 28)
         self.assertEqual(data["protocolVersion"], 1)
@@ -159,8 +163,8 @@ class TestGenReleaseManifest(unittest.TestCase):
         self.assertEqual(
             data["summary"],
             {
-                "en": "Oronix UsbBridge v1.0.0",
-                "zh-CN": "Oronix UsbBridge v1.0.0",
+                "en": f"Oronix UsbBridge {repo_tag}",
+                "zh-CN": f"Oronix UsbBridge {repo_tag}",
             },
         )
 
@@ -202,7 +206,9 @@ class TestGenReleaseManifest(unittest.TestCase):
         self.assertEqual(data["summary"]["zh-CN"], "Oronix UsbBridge v1.2.0 — USB 串口与稳定性修复")
 
     def test_print_updates_snippet_during_generate_and_from_manifest(self):
-        apk_path = self._write_file("oronix-usbbridge-v1.0.0.apk", b"snippet-apk-bytes")
+        repo_meta = MOD.parse_android_manifest(REPO_MANIFEST_PATH)
+        repo_tag = f"v{repo_meta['versionName']}"
+        apk_path = self._write_file(f"oronix-usbbridge-{repo_tag}.apk", b"snippet-apk-bytes")
         out_path = os.path.join(self.tmpdir, "release-manifest.json")
 
         res_gen = self._run_cli(
@@ -211,7 +217,7 @@ class TestGenReleaseManifest(unittest.TestCase):
             "--apk",
             apk_path,
             "--tag",
-            "v1.0.0",
+            repo_tag,
             "--now",
             "2026-12-26T06:58:58Z",
             "--output",

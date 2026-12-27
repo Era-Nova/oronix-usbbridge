@@ -814,17 +814,17 @@ static void test_multicall_and_sigterm(void) {
 
         char *a2[] = { "oronix-usb-tools", "oronix-usb", "--version", NULL };
         struct subproc_res r2 = run_exec("./oronix-usb-tools", a2);
-        check(r2.exit_code == 0 && strstr(r2.out, "oronix-usb 1.0.0") != NULL,
+        check(r2.exit_code == 0 && strstr(r2.out, "oronix-usb 1.1.0") != NULL,
               "multicall oronix-usb applet");
 
         char *a3[] = { "oronix-usb-tools", "usb", "--version", NULL };
         struct subproc_res r3 = run_exec("./oronix-usb-tools", a3);
-        check(r3.exit_code == 0 && strstr(r3.out, "oronix-usb 1.0.0") != NULL,
+        check(r3.exit_code == 0 && strstr(r3.out, "oronix-usb 1.1.0") != NULL,
               "multicall usb alias");
 
         char *a4[] = { "oronix-usb-tools", "oronix-usb-serial", "--version", NULL };
         struct subproc_res r4 = run_exec("./oronix-usb-tools", a4);
-        check(r4.exit_code == 0 && strstr(r4.out, "oronix-usb-serial 1.0.0") != NULL,
+        check(r4.exit_code == 0 && strstr(r4.out, "oronix-usb-serial 1.1.0") != NULL,
               "multicall oronix-usb-serial applet");
 
         char *a5[] = { "oronix-usb-tools", "serial", "--help", NULL };
@@ -834,12 +834,12 @@ static void test_multicall_and_sigterm(void) {
 
         char *a6[] = { "oronix-usb-tools", "oronix-usb-flash", "--version", NULL };
         struct subproc_res r6 = run_exec("./oronix-usb-tools", a6);
-        check(r6.exit_code == 0 && strstr(r6.out, "oronix-usb-flash 1.0.0") != NULL,
+        check(r6.exit_code == 0 && strstr(r6.out, "oronix-usb-flash 1.1.0") != NULL,
               "multicall oronix-usb-flash applet");
 
         char *a7[] = { "oronix-usb-tools", "flash", "--version", NULL };
         struct subproc_res r7 = run_exec("./oronix-usb-tools", a7);
-        check(r7.exit_code == 0 && strstr(r7.out, "oronix-usb-flash 1.0.0") != NULL,
+        check(r7.exit_code == 0 && strstr(r7.out, "oronix-usb-flash 1.1.0") != NULL,
               "multicall flash alias");
 
         char *a8[] = { "oronix-usb-tools", "bogus", NULL };

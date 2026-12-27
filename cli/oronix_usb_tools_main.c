@@ -12,7 +12,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define ORONIX_USB_TOOLS_VERSION "1.0.0"
+#define ORONIX_USB_TOOLS_VERSION "1.1.0"
 
 extern int oronix_usb_main(int argc, char **argv);
 extern int oronix_usb_serial_main(int argc, char **argv);

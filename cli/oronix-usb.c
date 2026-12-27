@@ -27,7 +27,7 @@
 
 #include "jx_vusb_proto.h"
 
-#define ORONIX_USB_VERSION "1.0.0"
+#define ORONIX_USB_VERSION "1.1.0"
 
 static void print_usage(FILE *out) {
     fprintf(out,

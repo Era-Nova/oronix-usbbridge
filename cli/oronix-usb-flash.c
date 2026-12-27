@@ -31,7 +31,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define ORONIX_USB_FLASH_VERSION "1.0.0"
+#define ORONIX_USB_FLASH_VERSION "1.1.0"
 
 #define USB_DESC_DEVICE          0x01U
 #define USB_DESC_CONFIG          0x02U
