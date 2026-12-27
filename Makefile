@@ -31,14 +31,7 @@ MUSL_STRIP ?= $(shell \
 	fi)
 PREBUILT_USB_TOOLS_ASSET ?=
 USB_TOOLS_ASSET := build/assets/bin/arm64-v8a/oronix-usb-tools
-USB_TOOLS_CC_BASE := $(notdir $(firstword $(MUSL_CC)))
-ifeq ($(USB_TOOLS_CC_BASE),musl-gcc)
-USB_TOOLS_CFLAGS := -std=c11 -Os -fno-pie -ffunction-sections -fdata-sections -Wall -Wextra -Werror
-USB_TOOLS_LDFLAGS := -static -no-pie -Wl,--gc-sections
-else
-USB_TOOLS_CFLAGS := -std=c11 -Os -fPIE -ffunction-sections -fdata-sections -Wall -Wextra -Werror
-USB_TOOLS_LDFLAGS := -static-pie -Wl,--gc-sections
-endif
+USB_TOOLS_COMMON_CFLAGS := -std=c11 -Os -ffunction-sections -fdata-sections -Wall -Wextra -Werror
 
 KEYSTORE_PROPERTIES ?=
 KEYSTORE ?=
@@ -127,8 +120,16 @@ usb-tools-asset:
 		fi; \
 		rm -rf build/usb-tools-obj build/usb-tools-inc "$(USB_TOOLS_ASSET)"; \
 		mkdir -p build/usb-tools-obj "$$(dirname "$(USB_TOOLS_ASSET)")"; \
+		CC_BIN="$$(command -v $(firstword $(MUSL_CC)) 2>/dev/null || true)"; \
+		if [ -n "$$CC_BIN" ] && grep -qs 'musl-gcc\.specs' "$$CC_BIN" 2>/dev/null; then \
+			PIE_CFLAGS="-fno-pie"; \
+			PIE_LDFLAGS="-static -no-pie -Wl,--gc-sections"; \
+		else \
+			PIE_CFLAGS="-fPIE"; \
+			PIE_LDFLAGS="-static-pie -Wl,--gc-sections"; \
+		fi; \
 		EXTRA_INC=""; \
-		if [ "$(USB_TOOLS_CC_BASE)" = "musl-gcc" ]; then \
+		if ! printf '#include <linux/usbdevice_fs.h>\n' | $(MUSL_CC) -E - >/dev/null 2>&1; then \
 			mkdir -p build/usb-tools-inc; \
 			if [ -d /usr/include/linux ]; then ln -s /usr/include/linux build/usb-tools-inc/linux; fi; \
 			if [ -d /usr/include/asm-generic ]; then ln -s /usr/include/asm-generic build/usb-tools-inc/asm-generic; fi; \
@@ -139,12 +140,12 @@ usb-tools-asset:
 			fi; \
 			EXTRA_INC="-idirafter build/usb-tools-inc"; \
 		fi; \
-		$(MUSL_CC) $(USB_TOOLS_CFLAGS) $$EXTRA_INC -DORONIX_USB_MULTICALL -c -o build/usb-tools-obj/oronix_usb.o cli/oronix-usb.c; \
-		$(MUSL_CC) $(USB_TOOLS_CFLAGS) $$EXTRA_INC -pthread -DORONIX_USB_MULTICALL -c -o build/usb-tools-obj/oronix_usb_serial.o cli/oronix-usb-serial.c; \
-		$(MUSL_CC) $(USB_TOOLS_CFLAGS) $$EXTRA_INC -pthread -c -o build/usb-tools-obj/vtty_daemon.o cli/vtty_daemon.c; \
-		$(MUSL_CC) $(USB_TOOLS_CFLAGS) $$EXTRA_INC -DORONIX_USB_MULTICALL -c -o build/usb-tools-obj/oronix_usb_flash.o cli/oronix-usb-flash.c; \
-		$(MUSL_CC) $(USB_TOOLS_CFLAGS) $$EXTRA_INC -c -o build/usb-tools-obj/main.o cli/oronix_usb_tools_main.c; \
-		$(MUSL_CC) $(USB_TOOLS_CFLAGS) $(USB_TOOLS_LDFLAGS) -pthread -o "$(USB_TOOLS_ASSET)" \
+		$(MUSL_CC) $(USB_TOOLS_COMMON_CFLAGS) $$PIE_CFLAGS $$EXTRA_INC -DORONIX_USB_MULTICALL -c -o build/usb-tools-obj/oronix_usb.o cli/oronix-usb.c; \
+		$(MUSL_CC) $(USB_TOOLS_COMMON_CFLAGS) $$PIE_CFLAGS $$EXTRA_INC -pthread -DORONIX_USB_MULTICALL -c -o build/usb-tools-obj/oronix_usb_serial.o cli/oronix-usb-serial.c; \
+		$(MUSL_CC) $(USB_TOOLS_COMMON_CFLAGS) $$PIE_CFLAGS $$EXTRA_INC -pthread -c -o build/usb-tools-obj/vtty_daemon.o cli/vtty_daemon.c; \
+		$(MUSL_CC) $(USB_TOOLS_COMMON_CFLAGS) $$PIE_CFLAGS $$EXTRA_INC -DORONIX_USB_MULTICALL -c -o build/usb-tools-obj/oronix_usb_flash.o cli/oronix-usb-flash.c; \
+		$(MUSL_CC) $(USB_TOOLS_COMMON_CFLAGS) $$PIE_CFLAGS $$EXTRA_INC -c -o build/usb-tools-obj/main.o cli/oronix_usb_tools_main.c; \
+		$(MUSL_CC) $(USB_TOOLS_COMMON_CFLAGS) $$PIE_CFLAGS $$PIE_LDFLAGS -pthread -o "$(USB_TOOLS_ASSET)" \
 			build/usb-tools-obj/oronix_usb.o \
 			build/usb-tools-obj/oronix_usb_serial.o \
 			build/usb-tools-obj/vtty_daemon.o \
