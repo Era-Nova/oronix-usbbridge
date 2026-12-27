@@ -20,13 +20,15 @@
  *   5. Live usb.sock VUSB_OP_SUBSCRIBE_UEVENT hotplug: immediate POLLHUP +
  *      placeholder unlink on unplug, 10s grace reservation blocking unrelated
  *      device from stealing ttyACM0, and exact ttyACM0 slot reuse on replug
+ *   6. Conditional dev-view lifecycle (absent at 0 ports, real /dev snapshot +
+ *      SELinux-safe probes at >=1 ports, removed when count drops to 0)
+ *   7. Real-deadline idle poll() sleep (no 20 Hz timer wakeup when idle)
+ *   8. Concurrent daemon .lock rejection & inode-guarded shutdown cleanup
  */
-#define ORONIX_USB_SERIAL_TEST 1
-#define ORONIX_VTTY_DAEMON_TEST 1
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-function"
-#include "oronix-usb-serial.c"
-#pragma GCC diagnostic pop
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include "vtty_daemon.c"
 #include <sys/wait.h>
 
 static int g_passed = 0;
@@ -662,7 +664,9 @@ static int vtty_test_open_data(
     remote.sun_family = AF_UNIX;
     char dpath[PATH_MAX];
     check(vtty_join2(dpath, sizeof(dpath), vtty_dir, "data") == 0, "join data path");
-    memcpy(remote.sun_path, dpath, strlen(dpath) + 1U);
+    size_t dlen = strlen(dpath);
+    check(dlen < sizeof(remote.sun_path), "data socket path fits sun_path");
+    memcpy(remote.sun_path, dpath, dlen + 1U);
     check(connect(fd, (struct sockaddr *)&remote, sizeof(remote)) == 0, "connect data socket");
 
     struct vtty_open_ack ack;
@@ -704,7 +708,9 @@ static int32_t vtty_test_ctl_rpc(
     remote.sun_family = AF_UNIX;
     char cpath[PATH_MAX];
     check(vtty_join2(cpath, sizeof(cpath), vtty_dir, "ctl") == 0, "join ctl path");
-    memcpy(remote.sun_path, cpath, strlen(cpath) + 1U);
+    size_t clen = strlen(cpath);
+    check(clen < sizeof(remote.sun_path), "ctl socket path fits sun_path");
+    memcpy(remote.sun_path, cpath, clen + 1U);
     check(connect(fd, (struct sockaddr *)&remote, sizeof(remote)) == 0, "connect ctl socket");
 
     uint8_t sbuf[sizeof(struct vtty_ctl_req) + VTTY_MAX_PAYLOAD];
@@ -891,6 +897,11 @@ static void test_multicall_and_sigterm(void) {
         sleep_ms(10U);
     }
     check(bound, "daemon created ctl & data sockets");
+    char dev_view_p[PATH_MAX];
+    struct stat dv_st;
+    check(vtty_join2(dev_view_p, sizeof(dev_view_p), vtty_dir, "dev-view") == 0, "join dev-view");
+    check(lstat(dev_view_p, &dv_st) != 0 && errno == ENOENT,
+          "dev-view absent when 0 active virtual serial ports exist");
 
     check(kill(pid, SIGTERM) == 0, "send SIGTERM to vtty-daemon");
     int st = 0;
@@ -1062,12 +1073,24 @@ static void test_live_vtty_daemon_e2e(void) {
     check(mkdtemp(tmp_root) != NULL, "mkdtemp e2e");
 
     char vtty_dir[PATH_MAX], sys_root[PATH_MAX], sys_usb[PATH_MAX], virt_usb[PATH_MAX];
-    char usb_sock[PATH_MAX], p[PATH_MAX];
+    char dev_root[PATH_MAX], usb_sock[PATH_MAX], p[PATH_MAX];
     check(vtty_join2(vtty_dir, sizeof(vtty_dir), tmp_root, "vtty") == 0, "j");
     check(vtty_join2(sys_root, sizeof(sys_root), tmp_root, "sys") == 0, "j");
     check(vtty_join2(sys_usb, sizeof(sys_usb), sys_root, "bus/usb/devices") == 0, "j");
     check(vtty_join2(virt_usb, sizeof(virt_usb), sys_root, "devices/virtual/usb") == 0, "j");
+    check(vtty_join2(dev_root, sizeof(dev_root), tmp_root, "dev_root") == 0, "j");
     check(vtty_join2(usb_sock, sizeof(usb_sock), tmp_root, "usb.sock") == 0, "j");
+
+    /* Build synthetic /dev fixture to test real /dev snapshot into dev-view */
+    check(vtty_mkdir_p(dev_root, 0755) == 0, "mkdir dev_root");
+    check(vtty_join2(p, sizeof(p), dev_root, "dri") == 0 && vtty_mkdir_p(p, 0755) == 0, "mkdir dev_root/dri");
+    check(vtty_join2(p, sizeof(p), dev_root, "input") == 0 && vtty_mkdir_p(p, 0755) == 0, "mkdir dev_root/input");
+    check(vtty_join2(p, sizeof(p), dev_root, "hidraw0") == 0, "j"); write_file_str(p, "");
+    check(vtty_join2(p, sizeof(p), dev_root, "custom_gpu0") == 0, "j"); write_file_str(p, "");
+    check(vtty_join2(p, sizeof(p), dev_root, "rtc") == 0 && symlink("rtc0", p) == 0, "symlink dev_root/rtc");
+    /* Bogus host ttyACM9 / ttyUSB9 must be filtered out of dev-view snapshot */
+    check(vtty_join2(p, sizeof(p), dev_root, "ttyACM9") == 0, "j"); write_file_str(p, "");
+    check(vtty_join2(p, sizeof(p), dev_root, "ttyUSB9") == 0, "j"); write_file_str(p, "");
 
     /* Build synthetic sysfs directories */
     check(vtty_mkdir_p(vtty_dir, 0755) == 0, "mkdir vtty");
@@ -1133,6 +1156,7 @@ static void test_live_vtty_daemon_e2e(void) {
     darg.opts.usb_sock_path = usb_sock;
     darg.opts.sys_usb_dir = sys_usb;
     darg.opts.sys_usb_link_base = virt_usb;
+    darg.opts.dev_root = dev_root;
     darg.opts.grace_ms = 10000ULL;
     darg.opts.rescan_ms = 50ULL;
     darg.opts.backend = &be;
@@ -1154,12 +1178,29 @@ static void test_live_vtty_daemon_e2e(void) {
     const char *dev_view_expected[] = {
         "null", "zero", "full", "random", "urandom", "tty", "ptmx",
         "pts", "shm", "fd", "stdin", "stdout", "stderr", "bus",
+        "dri", "input", "hidraw0", "custom_gpu0", "rtc",
         "ttyACM0", "ttyUSB0", "ttyUSB1"
     };
     for (size_t i = 0U; i < sizeof(dev_view_expected) / sizeof(dev_view_expected[0]); i++) {
         struct stat st;
         check(vtty_join3(p, sizeof(p), vtty_dir, "dev-view", dev_view_expected[i]) == 0 &&
               lstat(p, &st) == 0, "dev-view entry present");
+    }
+    {
+        struct stat st;
+        check(vtty_join3(p, sizeof(p), vtty_dir, "dev-view", "dri") == 0 &&
+              lstat(p, &st) == 0 && S_ISDIR(st.st_mode), "dev-view/dri is directory");
+        check(vtty_join3(p, sizeof(p), vtty_dir, "dev-view", "input") == 0 &&
+              lstat(p, &st) == 0 && S_ISDIR(st.st_mode), "dev-view/input is directory");
+        char rtc_target[64];
+        check(vtty_join3(p, sizeof(p), vtty_dir, "dev-view", "rtc") == 0 &&
+              lstat(p, &st) == 0 && S_ISLNK(st.st_mode), "dev-view/rtc is symlink");
+        ssize_t rrl = readlink(p, rtc_target, sizeof(rtc_target) - 1U);
+        check(rrl == 4 && memcmp(rtc_target, "rtc0", 4) == 0, "dev-view/rtc preserves symlink target");
+        check(vtty_join3(p, sizeof(p), vtty_dir, "dev-view", "ttyACM9") == 0 &&
+              lstat(p, &st) != 0 && errno == ENOENT, "dev-view excludes host ttyACM9");
+        check(vtty_join3(p, sizeof(p), vtty_dir, "dev-view", "ttyUSB9") == 0 &&
+              lstat(p, &st) != 0 && errno == ENOENT, "dev-view excludes host ttyUSB9");
     }
 
     char txt[1024];
@@ -1512,10 +1553,59 @@ static void test_live_vtty_daemon_e2e(void) {
           realpath(p, real_buf) != NULL, "reused ttyACM0/device resolves");
     check(vtty_join2(exp_if, sizeof(exp_if), virt_usb, "1-9/1-9:1.0") == 0 &&
           strcmp(real_buf, exp_if) == 0, "reused ttyACM0 points to new devnum 1-9/1-9:1.0");
+    {
+        struct stat st;
+        check(vtty_join3(p, sizeof(p), vtty_dir, "dev-view", "ttyACM0") == 0 &&
+              lstat(p, &st) == 0, "dev-view/ttyACM0 restored on replug");
+        check(vtty_join3(p, sizeof(p), vtty_dir, "dev-view", "ttyACM1") == 0 &&
+              lstat(p, &st) == 0, "dev-view/ttyACM1 present");
+    }
+
+    /* Unplug ALL remaining devices -> dev-view MUST be removed when active count hits 0 */
+    close(ftdi_fd);
+    remove_sysfs_usb_device(sys_root, 1, 4);
+    remove_sysfs_usb_device(sys_root, 1, 5);
+    remove_sysfs_usb_device(sys_root, 1, 7);
+    remove_sysfs_usb_device(sys_root, 1, 9);
+    mock_uevent_push(&usrv, "remove@/devices/virtual/usb/1-9");
+
+    bool dev_view_removed = false;
+    check(vtty_join2(p, sizeof(p), vtty_dir, "dev-view") == 0, "j");
+    for (int t = 0; t < 100; t++) {
+        struct stat st;
+        if (lstat(p, &st) != 0 && errno == ENOENT) {
+            dev_view_removed = true;
+            break;
+        }
+        sleep_ms(10U);
+    }
+    check(dev_view_removed, "dev-view removed completely when active port count drops to 0");
+
+    /* Replug Arduino (1-7) -> dev-view recreated atomically with snapshot + ttyACM1 */
+    add_sysfs_usb_device(sys_root, 1, 7, &ard_desc, "2341\n", "0043\n",
+                         "ARD-1\n", "Arduino\n", "Uno\n", 0);
+    mock_uevent_push(&usrv, "add@/devices/virtual/usb/1-7");
+
+    bool recreated = false;
+    check(vtty_join3(p, sizeof(p), vtty_dir, "dev-view", "ttyACM1") == 0, "j");
+    for (int t = 0; t < 100; t++) {
+        struct stat st;
+        if (lstat(p, &st) == 0) {
+            recreated = true;
+            break;
+        }
+        sleep_ms(10U);
+    }
+    check(recreated, "dev-view recreated atomically on 0 -> 1 transition");
+    {
+        struct stat st;
+        check(vtty_join3(p, sizeof(p), vtty_dir, "dev-view", "dri") == 0 &&
+              lstat(p, &st) == 0 && S_ISDIR(st.st_mode), "recreated dev-view still has /dev/dri");
+    }
 
     /* Shutdown daemon & verify clean exit + cleanup */
-    close(ftdi_fd);
     stop_daemon = 1;
+    mock_uevent_push(&usrv, "change@/devices/virtual/usb/1-7");
     pthread_join(daemon_th, NULL);
     check(darg.rc == 0, "vtty daemon stopped cleanly with rc=0");
 
@@ -1536,6 +1626,8 @@ static void test_live_vtty_daemon_e2e(void) {
     darg.opts.usb_sock_path = "";
     darg.opts.sys_usb_dir = sys_usb;
     darg.opts.sys_usb_link_base = NULL; /* Contract B default! */
+    darg.opts.dev_root = dev_root;
+    darg.opts.rescan_ms = 50ULL;
     darg.opts.backend = &be;
     darg.opts.ext_stop = &stop_daemon;
     darg.opts.ready_flag = &ready_daemon;
@@ -1558,11 +1650,522 @@ static void test_live_vtty_daemon_e2e(void) {
     (void)rmdir(tmp_root);
 }
 
+/* -------------------------------------------------------------------------
+ * Test 6: Conditional dev-view (0 ports absent) + SELinux EACCES Probe Fallback
+ * ------------------------------------------------------------------------- */
+
+static void test_dev_view_zero_and_selinux_fallback(void) {
+    char tmp_root[] = "/tmp/oronix-vtty-dv-XXXXXX";
+    check(mkdtemp(tmp_root) != NULL, "mkdtemp dv");
+
+    char vtty_dir[PATH_MAX], sys_root[PATH_MAX], sys_usb[PATH_MAX], virt_usb[PATH_MAX];
+    char dev_root[PATH_MAX], usb_sock[PATH_MAX], p[PATH_MAX];
+    check(vtty_join2(vtty_dir, sizeof(vtty_dir), tmp_root, "vtty") == 0, "j");
+    check(vtty_join2(sys_root, sizeof(sys_root), tmp_root, "sys") == 0, "j");
+    check(vtty_join2(sys_usb, sizeof(sys_usb), sys_root, "bus/usb/devices") == 0, "j");
+    check(vtty_join2(virt_usb, sizeof(virt_usb), sys_root, "devices/virtual/usb") == 0, "j");
+    check(vtty_join2(dev_root, sizeof(dev_root), tmp_root, "dev_root") == 0, "j");
+    check(vtty_join2(usb_sock, sizeof(usb_sock), tmp_root, "usb.sock") == 0, "j");
+
+    check(vtty_mkdir_p(vtty_dir, 0755) == 0, "m");
+    check(vtty_mkdir_p(sys_root, 0755) == 0, "m");
+    check(vtty_join2(p, sizeof(p), sys_root, "devices") == 0 && vtty_mkdir_p(p, 0755) == 0, "m");
+    check(vtty_join2(p, sizeof(p), sys_root, "devices/virtual") == 0 && vtty_mkdir_p(p, 0755) == 0, "m");
+    check(vtty_mkdir_p(virt_usb, 0755) == 0, "m");
+    check(vtty_join2(p, sizeof(p), sys_root, "bus") == 0 && vtty_mkdir_p(p, 0755) == 0, "m");
+    check(vtty_join2(p, sizeof(p), sys_root, "bus/usb") == 0 && vtty_mkdir_p(p, 0755) == 0, "m");
+    check(vtty_mkdir_p(sys_usb, 0755) == 0, "m");
+
+    /* Populate dev_root and remove read permission (0111) to simulate SELinux EACCES on opendir("/dev") */
+    check(vtty_mkdir_p(dev_root, 0755) == 0, "mkdir dev_root");
+    check(vtty_join2(p, sizeof(p), dev_root, "input") == 0 && vtty_mkdir_p(p, 0755) == 0, "m");
+    check(vtty_join2(p, sizeof(p), dev_root, "bus") == 0 && vtty_mkdir_p(p, 0755) == 0, "m");
+    check(vtty_join2(p, sizeof(p), dev_root, "hidraw3") == 0, "j"); write_file_str(p, "");
+    check(vtty_join2(p, sizeof(p), dev_root, "unlisted_node") == 0, "j"); write_file_str(p, "");
+
+    bool enforced_eacces = false;
+    if (geteuid() != 0) {
+        check(chmod(dev_root, 0111) == 0, "chmod 0111 dev_root");
+        DIR *probe_d = opendir(dev_root);
+        if (!probe_d && errno == EACCES) {
+            enforced_eacces = true;
+        } else if (probe_d) {
+            closedir(probe_d);
+        }
+    }
+
+    struct mock_uevent_srv usrv;
+    memset(&usrv, 0, sizeof(usrv));
+    usrv.sub_fd = -1;
+    pthread_mutex_init(&usrv.mu, NULL);
+    usrv.listen_fd = vtty_bind_unix_socket(usb_sock, SOCK_SEQPACKET);
+    check(usrv.listen_fd >= 0, "bind mock usb.sock");
+    pthread_t uevent_th;
+    check(pthread_create(&uevent_th, NULL, mock_uevent_thread, &usrv) == 0, "start uevent");
+
+    struct mock_vtty_backend_ctx bctx;
+    memset(&bctx, 0, sizeof(bctx));
+    pthread_mutex_init(&bctx.mu, NULL);
+    struct vtty_usb_backend be;
+    memset(&be, 0, sizeof(be));
+    be.ctx = &bctx;
+    be.open_dev = mock_be_open;
+    be.close_dev = mock_be_close;
+    be.fill_transport = mock_be_fill_transport;
+    be.submit_rx = mock_be_submit_rx;
+    be.submit_tx = mock_be_submit_tx;
+    be.discard_all = mock_be_discard_all;
+    be.reap_urb = mock_be_reap_urb;
+
+    volatile int stop_daemon = 0;
+    volatile int ready_daemon = 0;
+    struct daemon_thread_arg darg;
+    memset(&darg, 0, sizeof(darg));
+    darg.opts.vtty_dir = vtty_dir;
+    darg.opts.usb_sock_path = usb_sock;
+    darg.opts.sys_usb_dir = sys_usb;
+    darg.opts.sys_usb_link_base = virt_usb;
+    darg.opts.dev_root = dev_root;
+    darg.opts.rescan_ms = 50ULL;
+    darg.opts.backend = &be;
+    darg.opts.ext_stop = &stop_daemon;
+    darg.opts.ready_flag = &ready_daemon;
+
+    pthread_t daemon_th;
+    check(pthread_create(&daemon_th, NULL, daemon_runner_thread, &darg) == 0, "start dv daemon");
+    for (int t = 0; t < 200 && !ready_daemon; t++) sleep_ms(10U);
+    check(ready_daemon == 1, "dv daemon ready");
+
+    /* With 0 devices, dev-view must NOT exist */
+    struct stat st;
+    check(vtty_join2(p, sizeof(p), vtty_dir, "dev-view") == 0 &&
+          lstat(p, &st) != 0 && errno == ENOENT,
+          "0 devices: dev-view absent at startup");
+
+    /* Plug in 1 Arduino -> dev-view appears with probed input, bus, hidraw3 + baseline + ttyACM0 */
+    struct desc_builder ard_desc;
+    build_arduino_cdc_desc(&ard_desc);
+    add_sysfs_usb_device(sys_root, 1, 2, &ard_desc, "2341\n", "0043\n",
+                         "ARD-SE\n", "Arduino\n", "Uno\n", 0);
+    mock_uevent_push(&usrv, "add@/devices/virtual/usb/1-2");
+
+    bool appeared = false;
+    check(vtty_join3(p, sizeof(p), vtty_dir, "dev-view", "ttyACM0") == 0, "j");
+    for (int t = 0; t < 100; t++) {
+        if (lstat(p, &st) == 0) { appeared = true; break; }
+        sleep_ms(10U);
+    }
+    check(appeared, "1 device: dev-view created with ttyACM0");
+    check(vtty_join3(p, sizeof(p), vtty_dir, "dev-view", "input") == 0 &&
+          lstat(p, &st) == 0 && S_ISDIR(st.st_mode), "SELinux fallback probed /dev/input");
+    check(vtty_join3(p, sizeof(p), vtty_dir, "dev-view", "bus") == 0 &&
+          lstat(p, &st) == 0 && S_ISDIR(st.st_mode), "SELinux fallback probed /dev/bus");
+    check(vtty_join3(p, sizeof(p), vtty_dir, "dev-view", "hidraw3") == 0 &&
+          lstat(p, &st) == 0 && S_ISREG(st.st_mode), "SELinux fallback probed /dev/hidraw3");
+    check(vtty_join3(p, sizeof(p), vtty_dir, "dev-view", "null") == 0 &&
+          lstat(p, &st) == 0, "SELinux fallback populated baseline /dev/null");
+    if (enforced_eacces) {
+        check(vtty_join3(p, sizeof(p), vtty_dir, "dev-view", "unlisted_node") == 0 &&
+              lstat(p, &st) != 0 && errno == ENOENT,
+              "opendir(0111) failed with EACCES as expected while probes succeeded");
+    }
+
+    /* Unplug Arduino -> dev-view removed again */
+    remove_sysfs_usb_device(sys_root, 1, 2);
+    mock_uevent_push(&usrv, "remove@/devices/virtual/usb/1-2");
+    bool gone = false;
+    check(vtty_join2(p, sizeof(p), vtty_dir, "dev-view") == 0, "j");
+    for (int t = 0; t < 100; t++) {
+        if (lstat(p, &st) != 0 && errno == ENOENT) { gone = true; break; }
+        sleep_ms(10U);
+    }
+    check(gone, "1 -> 0 unplug removes dev-view");
+
+    stop_daemon = 1;
+    mock_uevent_push(&usrv, "change@/devices/virtual/usb/1-2");
+    pthread_join(daemon_th, NULL);
+    check(darg.rc == 0, "dv daemon exited cleanly");
+
+    usrv.stop = 1;
+    shutdown(usrv.listen_fd, SHUT_RDWR);
+    pthread_join(uevent_th, NULL);
+    close(usrv.listen_fd);
+    if (usrv.sub_fd >= 0) close(usrv.sub_fd);
+    pthread_mutex_destroy(&usrv.mu);
+    pthread_mutex_destroy(&bctx.mu);
+
+    (void)chmod(dev_root, 0755);
+    vtty_remove_tree_children(tmp_root);
+    (void)rmdir(tmp_root);
+}
+
+/* -------------------------------------------------------------------------
+ * Test 7: Real-Deadline Idle poll() Sleep (Eliminate 20 Hz Timer Wakeups)
+ * ------------------------------------------------------------------------- */
+
+static long read_proc_voluntary_ctxt_switches(pid_t pid) {
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%ld/status", (long)pid);
+    FILE *fp = fopen(path, "r");
+    if (!fp) return -1L;
+    char line[256];
+    long val = -1L;
+    while (fgets(line, sizeof(line), fp) != NULL) {
+        if (strncmp(line, "voluntary_ctxt_switches:", 24U) == 0) {
+            char *p = line + 24;
+            while (*p == ' ' || *p == '\t') p++;
+            val = strtol(p, NULL, 10);
+            break;
+        }
+    }
+    fclose(fp);
+    return val;
+}
+
+static void test_idle_poll_sleep(void) {
+    /* 7a. Direct unit verification of vtty_compute_poll_timeout_ms() */
+    struct vtty_daemon fake;
+    memset(&fake, 0, sizeof(fake));
+    fake.uevent_fd = 10;
+    fake.opts.usb_sock_path = "/run/usb.sock";
+    fake.next_rescan_ms = 5000ULL;
+    fake.next_uevent_retry_ms = 1200ULL; /* ignored when uevent_fd >= 0 */
+    check(vtty_compute_poll_timeout_ms(&fake, 4000ULL) == 1000,
+          "idle deadline returns exact 1000ms without 50ms clamp");
+
+    fake.ports[0].state = SLOT_RESERVED;
+    fake.ports[0].grace_until_ms = 4350ULL;
+    check(vtty_compute_poll_timeout_ms(&fake, 4000ULL) == 350,
+          "SLOT_RESERVED grace_until_ms narrows poll timeout");
+
+    fake.num_ctls = 1U;
+    fake.ctls[0].pend = PEND_BREAK;
+    fake.ctls[0].deadline_ms = 4120ULL;
+    check(vtty_compute_poll_timeout_ms(&fake, 4000ULL) == 120,
+          "active PEND_BREAK deadline narrows poll timeout");
+
+    fake.num_ctls = 0U;
+    fake.ports[0].state = SLOT_FREE;
+    fake.uevent_fd = -1;
+    fake.next_uevent_retry_ms = 4420ULL;
+    check(vtty_compute_poll_timeout_ms(&fake, 4000ULL) == 420,
+          "disconnected uevent_fd considers next_uevent_retry_ms");
+
+    fake.uevent_fd = 10;
+    fake.next_rescan_ms = 200000ULL;
+    check(vtty_compute_poll_timeout_ms(&fake, 4000ULL) == (int)VTTY_MAX_POLL_TIMEOUT_MS,
+          "far-future deadline capped at VTTY_MAX_POLL_TIMEOUT_MS");
+    check(vtty_compute_poll_timeout_ms(&fake, 200005ULL) == 0,
+          "past deadline returns 0ms");
+
+    /* 7b. Live idle wakeup test (in-process poll_wakeups + subprocess voluntary_ctxt_switches) */
+    char tmp_root[] = "/tmp/oronix-vtty-idle-XXXXXX";
+    check(mkdtemp(tmp_root) != NULL, "mkdtemp idle");
+
+    char vtty_dir[PATH_MAX], empty_sys[PATH_MAX], usb_sock[PATH_MAX];
+    check(vtty_join2(vtty_dir, sizeof(vtty_dir), tmp_root, "vtty") == 0, "j");
+    check(vtty_join2(empty_sys, sizeof(empty_sys), tmp_root, "sys") == 0, "j");
+    check(vtty_join2(usb_sock, sizeof(usb_sock), tmp_root, "usb.sock") == 0, "j");
+    check(mkdir(vtty_dir, 0755) == 0 && mkdir(empty_sys, 0755) == 0, "mkdir idle dirs");
+
+    struct mock_uevent_srv usrv;
+    memset(&usrv, 0, sizeof(usrv));
+    usrv.sub_fd = -1;
+    pthread_mutex_init(&usrv.mu, NULL);
+    usrv.listen_fd = vtty_bind_unix_socket(usb_sock, SOCK_SEQPACKET);
+    check(usrv.listen_fd >= 0, "bind idle usb.sock");
+    pthread_t uevent_th;
+    check(pthread_create(&uevent_th, NULL, mock_uevent_thread, &usrv) == 0, "start idle uevent");
+
+    /* In-process poll_wakeups verification */
+    struct mock_vtty_backend_ctx bctx;
+    memset(&bctx, 0, sizeof(bctx));
+    pthread_mutex_init(&bctx.mu, NULL);
+    struct vtty_usb_backend be;
+    memset(&be, 0, sizeof(be));
+    be.ctx = &bctx;
+    be.open_dev = mock_be_open;
+    be.close_dev = mock_be_close;
+    be.fill_transport = mock_be_fill_transport;
+    be.submit_rx = mock_be_submit_rx;
+    be.submit_tx = mock_be_submit_tx;
+    be.discard_all = mock_be_discard_all;
+    be.reap_urb = mock_be_reap_urb;
+
+    volatile int stop_daemon = 0;
+    volatile int ready_daemon = 0;
+    volatile uint64_t poll_wakeups = 0ULL;
+    struct daemon_thread_arg darg;
+    memset(&darg, 0, sizeof(darg));
+    darg.opts.vtty_dir = vtty_dir;
+    darg.opts.usb_sock_path = usb_sock;
+    darg.opts.sys_usb_dir = empty_sys;
+    darg.opts.backend = &be;
+    darg.opts.ext_stop = &stop_daemon;
+    darg.opts.ready_flag = &ready_daemon;
+    darg.opts.poll_wakeups_out = &poll_wakeups;
+
+    pthread_t daemon_th;
+    check(pthread_create(&daemon_th, NULL, daemon_runner_thread, &darg) == 0, "start idle thread");
+    for (int t = 0; t < 200 && !ready_daemon; t++) sleep_ms(10U);
+    check(ready_daemon == 1, "idle daemon thread ready");
+    sleep_ms(30U); /* allow first poll() entry */
+
+    uint64_t w0 = poll_wakeups;
+    sleep_ms(400U);
+    uint64_t w1 = poll_wakeups;
+    check((w1 - w0) <= 2ULL, "in-process idle poll wakeups over 400ms <= 2 (not 8-20)");
+
+    stop_daemon = 1;
+    mock_uevent_push(&usrv, "change@/devices/virtual/usb/idle-wake");
+    pthread_join(daemon_th, NULL);
+    check(darg.rc == 0, "idle daemon thread exited 0");
+
+    /* Real subprocess voluntary_ctxt_switches verification via /proc/<pid>/status */
+    pthread_mutex_lock(&usrv.mu);
+    if (usrv.sub_fd >= 0) { close(usrv.sub_fd); usrv.sub_fd = -1; }
+    pthread_mutex_unlock(&usrv.mu);
+
+    pid_t pid = fork();
+    check(pid >= 0, "fork idle subprocess");
+    if (pid == 0) {
+        char *av[] = {
+            "oronix-usb-tools", "oronix-usb-serial",
+            "--vtty-daemon", vtty_dir,
+            "--sys-usb", empty_sys,
+            "--usb-sock", usb_sock,
+            NULL
+        };
+        execv("./oronix-usb-tools", av);
+        _exit(127);
+    }
+
+    char ctl_p[PATH_MAX];
+    check(vtty_join2(ctl_p, sizeof(ctl_p), vtty_dir, "ctl") == 0, "j");
+    bool sub_ready = false;
+    for (int t = 0; t < 200; t++) {
+        pthread_mutex_lock(&usrv.mu);
+        bool subscribed = (usrv.sub_fd >= 0);
+        pthread_mutex_unlock(&usrv.mu);
+        if (subscribed && access(ctl_p, F_OK) == 0) {
+            sub_ready = true;
+            break;
+        }
+        sleep_ms(10U);
+    }
+    check(sub_ready, "idle subprocess bound ctl and subscribed to uevent");
+    sleep_ms(40U); /* settle into idle poll() */
+
+    long sw0 = read_proc_voluntary_ctxt_switches(pid);
+    sleep_ms(400U);
+    long sw1 = read_proc_voluntary_ctxt_switches(pid);
+    check(sw0 >= 0L && sw1 >= sw0, "read /proc/<pid>/status voluntary_ctxt_switches");
+    check((sw1 - sw0) <= 5L, "idle subprocess voluntary_ctxt_switches over 400ms <= 5");
+
+    /* SIGTERM must interrupt long poll() sleep promptly */
+    uint64_t t_kill = vtty_now_ms();
+    check(kill(pid, SIGTERM) == 0, "SIGTERM idle subprocess");
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    uint64_t t_exit = vtty_now_ms();
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 0, "idle subprocess exited 0 on SIGTERM");
+    check((t_exit - t_kill) < 500ULL, "SIGTERM woke idle subprocess immediately");
+
+    usrv.stop = 1;
+    shutdown(usrv.listen_fd, SHUT_RDWR);
+    pthread_join(uevent_th, NULL);
+    close(usrv.listen_fd);
+    if (usrv.sub_fd >= 0) close(usrv.sub_fd);
+    pthread_mutex_destroy(&usrv.mu);
+    pthread_mutex_destroy(&bctx.mu);
+
+    vtty_remove_tree_children(tmp_root);
+    (void)rmdir(tmp_root);
+}
+
+/* -------------------------------------------------------------------------
+ * Test 8: Concurrent Daemon .lock Rejection & Inode-Safe Cleanup
+ * ------------------------------------------------------------------------- */
+
+static void test_lock_and_inode_safe_cleanup(void) {
+    char tmp_root[] = "/tmp/oronix-vtty-lock-XXXXXX";
+    check(mkdtemp(tmp_root) != NULL, "mkdtemp lock");
+
+    char vtty_dir[PATH_MAX], vtty_dir2[PATH_MAX];
+    char sys_root[PATH_MAX], sys_usb[PATH_MAX], virt_usb[PATH_MAX], dev_root[PATH_MAX], p[PATH_MAX];
+    check(vtty_join2(vtty_dir, sizeof(vtty_dir), tmp_root, "vtty") == 0, "j");
+    check(vtty_join2(vtty_dir2, sizeof(vtty_dir2), tmp_root, "vtty2") == 0, "j");
+    check(vtty_join2(sys_root, sizeof(sys_root), tmp_root, "sys") == 0, "j");
+    check(vtty_join2(sys_usb, sizeof(sys_usb), sys_root, "bus/usb/devices") == 0, "j");
+    check(vtty_join2(virt_usb, sizeof(virt_usb), sys_root, "devices/virtual/usb") == 0, "j");
+    check(vtty_join2(dev_root, sizeof(dev_root), tmp_root, "dev_root") == 0, "j");
+
+    check(vtty_mkdir_p(vtty_dir, 0755) == 0, "m");
+    check(vtty_mkdir_p(vtty_dir2, 0755) == 0, "m");
+    check(vtty_mkdir_p(dev_root, 0755) == 0, "m");
+    check(vtty_mkdir_p(sys_root, 0755) == 0, "m");
+    check(vtty_join2(p, sizeof(p), sys_root, "devices") == 0 && vtty_mkdir_p(p, 0755) == 0, "m");
+    check(vtty_join2(p, sizeof(p), sys_root, "devices/virtual") == 0 && vtty_mkdir_p(p, 0755) == 0, "m");
+    check(vtty_mkdir_p(virt_usb, 0755) == 0, "m");
+    check(vtty_join2(p, sizeof(p), sys_root, "bus") == 0 && vtty_mkdir_p(p, 0755) == 0, "m");
+    check(vtty_join2(p, sizeof(p), sys_root, "bus/usb") == 0 && vtty_mkdir_p(p, 0755) == 0, "m");
+    check(vtty_mkdir_p(sys_usb, 0755) == 0, "m");
+
+    struct desc_builder ard_desc;
+    build_arduino_cdc_desc(&ard_desc);
+    add_sysfs_usb_device(sys_root, 1, 2, &ard_desc, "2341\n", "0043\n",
+                         "ARD-LOCK\n", "Arduino\n", "Uno\n", 0);
+
+    struct mock_vtty_backend_ctx bctx;
+    memset(&bctx, 0, sizeof(bctx));
+    pthread_mutex_init(&bctx.mu, NULL);
+    (void)mock_backend_register(&bctx, 1, 2);
+
+    struct vtty_usb_backend be;
+    memset(&be, 0, sizeof(be));
+    be.ctx = &bctx;
+    be.open_dev = mock_be_open;
+    be.close_dev = mock_be_close;
+    be.fill_transport = mock_be_fill_transport;
+    be.submit_rx = mock_be_submit_rx;
+    be.submit_tx = mock_be_submit_tx;
+    be.discard_all = mock_be_discard_all;
+    be.reap_urb = mock_be_reap_urb;
+
+    /* Start Daemon 1 on vtty_dir */
+    volatile int stop1 = 0;
+    volatile int ready1 = 0;
+    struct daemon_thread_arg d1;
+    memset(&d1, 0, sizeof(d1));
+    d1.opts.vtty_dir = vtty_dir;
+    d1.opts.usb_sock_path = "";
+    d1.opts.sys_usb_dir = sys_usb;
+    d1.opts.sys_usb_link_base = virt_usb;
+    d1.opts.dev_root = dev_root;
+    d1.opts.rescan_ms = 50ULL;
+    d1.opts.backend = &be;
+    d1.opts.ext_stop = &stop1;
+    d1.opts.ready_flag = &ready1;
+
+    pthread_t th1;
+    check(pthread_create(&th1, NULL, daemon_runner_thread, &d1) == 0, "start daemon 1");
+    for (int t = 0; t < 200 && !ready1; t++) sleep_ms(10U);
+    check(ready1 == 1, "daemon 1 ready");
+
+    char ctl_p[PATH_MAX], data_p[PATH_MAX], acm_p[PATH_MAX], dv_p[PATH_MAX];
+    check(vtty_join2(ctl_p, sizeof(ctl_p), vtty_dir, "ctl") == 0, "j");
+    check(vtty_join2(data_p, sizeof(data_p), vtty_dir, "data") == 0, "j");
+    check(vtty_join3(acm_p, sizeof(acm_p), vtty_dir, "dev", "ttyACM0") == 0, "j");
+    check(vtty_join2(dv_p, sizeof(dv_p), vtty_dir, "dev-view") == 0, "j");
+
+    struct stat ctl_st1, data_st1, st;
+    check(lstat(ctl_p, &ctl_st1) == 0 && lstat(data_p, &data_st1) == 0, "daemon 1 sockets exist");
+    check(lstat(acm_p, &st) == 0 && lstat(dv_p, &st) == 0, "daemon 1 published ttyACM0 & dev-view");
+
+    /* 8a. Second concurrent daemon (in-process) must fail -EBUSY without touching vtty_dir */
+    struct vtty_daemon_opts d2_opts = d1.opts;
+    d2_opts.ext_stop = NULL;
+    d2_opts.ready_flag = NULL;
+    int rc2 = run_vtty_daemon(&d2_opts);
+    check(rc2 == -EBUSY, "concurrent daemon rejected with -EBUSY via .lock");
+
+    /* Also verify concurrent CLI subprocess exits non-zero without disturbing daemon 1 */
+    char *av_dup[] = {
+        "oronix-usb-tools", "oronix-usb-serial",
+        "--vtty-daemon", vtty_dir,
+        "--sys-usb", sys_usb,
+        "--usb-sock", "",
+        NULL
+    };
+    struct subproc_res dup_res = run_exec("./oronix-usb-tools", av_dup);
+    check(dup_res.exit_code == 1 && strstr(dup_res.err, "already running") != NULL,
+          "concurrent CLI subprocess fails cleanly without touching vttyDir");
+
+    /* Verify daemon 1 sockets and files remain intact & functional */
+    struct stat ctl_st_chk, data_st_chk;
+    check(lstat(ctl_p, &ctl_st_chk) == 0 &&
+          ctl_st_chk.st_dev == ctl_st1.st_dev && ctl_st_chk.st_ino == ctl_st1.st_ino,
+          "daemon 1 ctl inode untouched after rejected daemon 2");
+    check(lstat(data_p, &data_st_chk) == 0 &&
+          data_st_chk.st_dev == data_st1.st_dev && data_st_chk.st_ino == data_st1.st_ino,
+          "daemon 1 data inode untouched after rejected daemon 2");
+    check(lstat(acm_p, &st) == 0 && lstat(dv_p, &st) == 0,
+          "daemon 1 dev/ttyACM0 & dev-view untouched after rejected daemon 2");
+
+    struct vtty_open_ack ack;
+    int cfd = vtty_test_open_data(vtty_dir, 'a', 0, 'w', 0x7777ULL, &ack);
+    check(cfd >= 0 && ack.err == 0, "daemon 1 still accepts clients after rejected daemon 2");
+    close(cfd);
+
+    /* 8b. Simulate socket replacement by a newer daemon -> stale daemon 1 exit must NOT delete new sockets */
+    int new_ctl_fd = vtty_bind_unix_socket(ctl_p, SOCK_SEQPACKET);
+    int new_data_fd = vtty_bind_unix_socket(data_p, SOCK_STREAM);
+    check(new_ctl_fd >= 0 && new_data_fd >= 0, "bind replacement ctl & data sockets");
+
+    struct stat ctl_st2, data_st2;
+    check(lstat(ctl_p, &ctl_st2) == 0 && lstat(data_p, &data_st2) == 0, "lstat replacement sockets");
+    check(ctl_st2.st_ino != ctl_st1.st_ino || ctl_st2.st_dev != ctl_st1.st_dev,
+          "replacement ctl has distinct inode");
+    check(data_st2.st_ino != data_st1.st_ino || data_st2.st_dev != data_st1.st_dev,
+          "replacement data has distinct inode");
+
+    stop1 = 1;
+    pthread_join(th1, NULL);
+    check(d1.rc == 0, "stale daemon 1 exited cleanly");
+
+    check(lstat(ctl_p, &ctl_st_chk) == 0 &&
+          ctl_st_chk.st_dev == ctl_st2.st_dev && ctl_st_chk.st_ino == ctl_st2.st_ino,
+          "stale daemon 1 did NOT unlink newer daemon's ctl socket");
+    check(lstat(data_p, &data_st_chk) == 0 &&
+          data_st_chk.st_dev == data_st2.st_dev && data_st_chk.st_ino == data_st2.st_ino,
+          "stale daemon 1 did NOT unlink newer daemon's data socket");
+    check(lstat(acm_p, &st) == 0 && lstat(dv_p, &st) == 0,
+          "stale daemon 1 did NOT wipe subdirectories owned by newer daemon");
+
+    close(new_ctl_fd);
+    close(new_data_fd);
+
+    /* 8c. Normal sole-owner shutdown removes matching sockets & subdirectories */
+    volatile int stop3 = 0;
+    volatile int ready3 = 0;
+    struct daemon_thread_arg d3;
+    memset(&d3, 0, sizeof(d3));
+    d3.opts = d1.opts;
+    d3.opts.vtty_dir = vtty_dir2;
+    d3.opts.ext_stop = &stop3;
+    d3.opts.ready_flag = &ready3;
+
+    pthread_t th3;
+    check(pthread_create(&th3, NULL, daemon_runner_thread, &d3) == 0, "start daemon 3");
+    for (int t = 0; t < 200 && !ready3; t++) sleep_ms(10U);
+    check(ready3 == 1, "daemon 3 ready");
+
+    check(vtty_join2(ctl_p, sizeof(ctl_p), vtty_dir2, "ctl") == 0 && lstat(ctl_p, &st) == 0, "d3 ctl");
+    check(vtty_join2(data_p, sizeof(data_p), vtty_dir2, "data") == 0 && lstat(data_p, &st) == 0, "d3 data");
+    check(vtty_join2(dv_p, sizeof(dv_p), vtty_dir2, "dev-view") == 0 && lstat(dv_p, &st) == 0, "d3 dev-view");
+
+    stop3 = 1;
+    pthread_join(th3, NULL);
+    check(d3.rc == 0, "daemon 3 exited cleanly");
+    check(lstat(ctl_p, &st) != 0 && errno == ENOENT, "normal shutdown unlinks owned ctl");
+    check(lstat(data_p, &st) != 0 && errno == ENOENT, "normal shutdown unlinks owned data");
+    check(lstat(dv_p, &st) != 0 && errno == ENOENT, "normal shutdown removes dev-view");
+
+    for (size_t i = 0U; i < bctx.num_devs; i++) pthread_mutex_destroy(&bctx.devs[i].mu);
+    pthread_mutex_destroy(&bctx.mu);
+
+    vtty_remove_tree_children(tmp_root);
+    (void)rmdir(tmp_root);
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     test_multicall_and_sigterm();
     test_classification_and_peer_addr();
     test_live_vtty_daemon_e2e();
+    test_dev_view_zero_and_selinux_fallback();
+    test_idle_poll_sleep();
+    test_lock_and_inode_safe_cleanup();
     printf("test_vtty_daemon PASSED (%d assertions)\n", g_passed);
     return 0;
 }

@@ -2,7 +2,7 @@
 
 # Security Architecture & Frozen Wire Protocols (v1)
 
-Oronix UsbBridge (`today.honkai.oronix.usbbridge`) is engineered around **Linux kernel UID isolation**, **pre-Parcel mutual single-signer authentication**, **zero-leak USB file descriptor handoff**, and two frozen v1 wire contracts shared with [Oronix](https://github.com/Era-Nova/oronix) (`today.honkai.oronix`).
+Oronix UsbBridge (`today.honkai.oronix.usbbridge`) is engineered around **Linux kernel UID isolation**, **pre-Parcel mutual single-signer authentication**, **zero-leak USB file descriptor handoff**, and three frozen v1 wire contracts shared with [Oronix](https://github.com/Era-Nova/oronix) (`today.honkai.oronix`): Binder IPC v1, `VUSB_CTL_MAGIC` (`"USB1"`), and `VTTY_MAGIC` (`"TTY1"`).
 
 ---
 
@@ -42,7 +42,7 @@ Enforced statically by [`tools/check-arch.sh`](../tools/check-arch.sh) and on ev
 - **Zero Android permissions**: `AndroidManifest.xml` declares **0** `<uses-permission>`, `<uses-permission-sdk-23>`, or `<permission*>` elements (zero `INTERNET`, zero storage, zero location). Only `<uses-feature android:name="android.hardware.usb.host" android:required="false" />` is declared.
 - **Default-disabled attach trampoline**: `UsbBridgeAttachActivity` declares `android:enabled="false"`, `android:excludeFromRecents="true"`, `android:noHistory="true"`, and binds `@xml/usb_device_filter`. Installing UsbBridge never hijacks USB plug-ins unless the user enables it locally inside `UsbBridgeSetupActivity`.
 - **Hardened `<application>` & metadata**: `android:allowBackup="false"`, `android:fullBackupContent="false"`, `android:extractNativeLibs="false"`, `android:usesCleartextTraffic="false"`, `<queries><package android:name="today.honkai.oronix" /></queries>`, and `<meta-data android:name="today.honkai.oronix.usbbridge.PROTOCOL_VERSION" android:value="1" />`.
-- **Zero native `.so` & zero AndroidX**: `0` `lib/` or `*.so` ZIP entries, `0` `NATIVE` DEX methods, `0` `Landroidx/` / `AlertDialog` / `Spinner` type references, and release APK size `<= 102,400 B` (`~45 KB` typical with R8).
+- **Zero native `.so` & zero AndroidX, verified static CLI asset**: `0` `lib/` or `*.so` ZIP entries, `0` `NATIVE` DEX methods, `0` `Landroidx/` / `AlertDialog` / `Spinner` type references. Bundles the static `aarch64-linux-musl` multi-call CLI asset at `assets/bin/arm64-v8a/oronix-usb-tools` (DEFLATE-compressed, verified by Gate 6 for `ELF64 LE EM_AARCH64`, `0 PT_INTERP`, and `0 DT_NEEDED`; the companion APK itself never executes it, and the legacy APK size cap has been removed).
 
 ---
 
@@ -124,12 +124,21 @@ Used between `cli/oronix-usb.c` (or `janux/src/jx_vusb.c`) and Oronix host `UsbS
 
 ---
 
-## 6. Standalone Userspace USB CLIs (`cli/oronix-usb-serial.c`, `cli/oronix-usb-flash.c`)
+## 6. Frozen Virtual TTY Wire Protocol (`cli/jx_vtty_proto.h`) & Standalone CLIs
 
-- **`oronix-usb-serial`**:
-  - Operates directly on `/dev/bus/usb/BBB/DDD` (intercepted transparently by `janux` `vusb`) or an inherited usbfs FD (`--fd <N>` / `$ORONIX_USB_FD`).
+- **Frozen `VTTY_MAGIC` (`"TTY1"`) v1 wire contract (`cli/jx_vtty_proto.h`)**:
+  - Byte-for-byte synced with `wmdroid/janux/include/jx_vtty_proto.h` (`make check-sync`).
+  - Canonical guest directory `/run/oronix/vtty` exposing `data` (`SOCK_STREAM` with synchronous 8-byte `struct vtty_open_ack` + abstract client bind address `\0oxtt:<a|u><idx><r|w>:<16-hex-cookie>`) and `ctl` (`SOCK_SEQPACKET` carrying 40B `struct vtty_ctl_req` / 16B `struct vtty_ctl_resp` for Linux LP64 `TCGETS`/`TCSETS*`/`TCGETS2`/`TCSETS*2`/`TIOCM*`/`TIOCOUTQ`/`TCSBRK`/`TCFLSH`/`TIOCSBRK`/`TIOCCBRK`/`TIOCEXCL`/`TIOCNXCL` and `VTTY_CMD_FLOCK`).
+- **`oronix-usb-serial` (`cli/oronix-usb-serial.c`) & `--vtty-daemon` (`cli/vtty_daemon.c`)**:
+  - Shared 5-chipset protocol, descriptor parser, and transport declarations live in `cli/usb_serial_internal.h`; supports CDC-ACM (including WCH CH343 `1a86:55d3` / CH9102 `1a86:55d4` CDC-first with CH340 fallback), WCH CH340/CH341, Silicon Labs CP210x, FTDI (with per-packet 2-byte status header stripping), and Prolific PL2303/PL2303G.
   - **Loopback-by-default security**: `--rfc2217 [host:]port` defaults to `127.0.0.1` and strictly refuses non-loopback bind addresses (`0.0.0.0`, `[::]`, LAN IPs) unless `--allow-non-loopback` is explicitly passed. RFC 2217 subnegotiations enforce a bounded 64-byte DoS cap and full `IAC (0xFF)` escaping in both directions.
-  - Supports auto-detected CDC-ACM, WCH CH340/CH341/CH9102/CH343, Silicon Labs CP210x, FTDI (with per-packet 2-byte status header stripping), and Prolific PL2303.
-- **`oronix-usb-flash`**:
+  - **`--vtty-daemon` runtime hardening (`cli/vtty_daemon.c`)**:
+    - Single-threaded async URB engine with lazy USB interface claiming (never opens `usbfs` during sysfs enumeration; leaves non-serial composite interfaces such as ESP32-S3 JTAG untouched) and 10s unplug slot grace reservation.
+    - **Real-deadline `poll()` sleep**: sleeps until the earliest pending deadline (`next_rescan_ms`, `next_uevent_retry_ms`, active `PEND_*` ctl deadline, or `SLOT_RESERVED` `grace_until_ms`, capped at 60s) with no 20 Hz idle timer polling.
+    - **Conditional `dev-view` with real `/dev` snapshot**: `<vttyDir>/dev-view` is absent when 0 active virtual ports exist (so `janux` falls back directly to real host `/dev`), atomically staged (`dev-view.tmp` → `rename`) from a best-effort `/dev` snapshot plus SELinux-safe probes (`input`, `bus`, `dri`, `hidraw0..15`) and standard baselines on `0 → >0` transition, and atomically removed when active count drops back to `0`.
+    - **Exclusive `.lock` & inode-guarded cleanup**: acquires non-blocking `flock(LOCK_EX | LOCK_NB)` on `<vttyDir>/.lock` before touching `<vttyDir>`, records `(st_dev, st_ino)` of its bound `ctl`/`data` sockets, and verifies socket ownership before unlinking sockets or cleaning subdirectories on shutdown.
+- **`oronix-usb-flash` (`cli/oronix-usb-flash.c`)**:
   - Implements SCSI Bulk-Only Transport (`class=0x08, subclass=0x06, protocol=0x50`) with strict 31B CBW (`USBC`) / 13B CSW (`USBS`) signature, tag, status, and residue validation plus `USBDEVFS_CLEAR_HALT` / BOT Reset Recovery on STALL or Phase Error.
   - **Fail-safe destructive write guards**: defaults to read-only `--info` (with `--reattach`); `--write` refuses execution without `--yes-overwrite-device`, rejects empty/non-regular/oversized images with overflow-safe `uint64_t` LBA checks, bounds transfers to 64 KiB chunks (`WRITE(10)`/`WRITE(16)`), flushes via `SYNCHRONIZE CACHE (10)`, and supports full byte-for-byte `--verify`.
+- **Static multi-call binary (`cli/oronix_usb_tools_main.c`)**:
+  - Combines `oronix-usb`, `oronix-usb-serial` (`+ vtty_daemon.c`), and `oronix-usb-flash` into `assets/bin/arm64-v8a/oronix-usb-tools`, dispatching on `basename(argv[0])` or `argv[1]`.

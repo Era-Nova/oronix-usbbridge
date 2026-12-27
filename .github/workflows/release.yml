@@ -9,13 +9,65 @@ permissions:
   contents: write
 
 jobs:
+  build-usb-tools:
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install musl-tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+
+      - name: Build & test C11 CLI natively on ARM64
+        run: make test-cli
+
+      - name: Build & verify static ARM64 oronix-usb-tools asset
+        run: |
+          set -euo pipefail
+          make usb-tools-asset
+          ASSET="build/assets/bin/arm64-v8a/oronix-usb-tools"
+          readelf -h "$ASSET"
+          readelf -l "$ASSET"
+          if readelf -l "$ASSET" | grep -q 'INTERP'; then
+            echo "ERROR: $ASSET must not have PT_INTERP" >&2
+            exit 1
+          fi
+          if readelf -d "$ASSET" 2>/dev/null | grep -q '(NEEDED)'; then
+            echo "ERROR: $ASSET must not have DT_NEEDED" >&2
+            exit 1
+          fi
+          "$ASSET" --version
+          "$ASSET" oronix-usb --version
+          "$ASSET" oronix-usb-serial --version
+          "$ASSET" oronix-usb-flash --version
+
+      - name: Upload static ARM64 oronix-usb-tools asset
+        uses: actions/upload-artifact@v7
+        with:
+          name: oronix-usb-tools-arm64-${{ github.sha }}
+          path: build/assets/bin/arm64-v8a/oronix-usb-tools
+          retention-days: 1
+
   release:
+    needs: build-usb-tools
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      - name: Download static ARM64 oronix-usb-tools asset
+        uses: actions/download-artifact@v7
+        with:
+          name: oronix-usb-tools-arm64-${{ github.sha }}
+          path: build/prebuilt-usb-tools
 
       - name: Validate tag version
         run: |
@@ -79,7 +131,8 @@ jobs:
           KEY_ALIAS="$KEY_ALIAS" \
           KEYSTORE_PASS="$KEYSTORE_PASS" \
           KEY_PASS="${KEY_PASS:-$KEYSTORE_PASS}" \
-            make apk BUILD_TYPE=release ORONIX_MAIN_APK="" EXPECTED_SIGNER_SHA256="$EXPECTED_SIGNER_SHA256"
+            make apk BUILD_TYPE=release ORONIX_MAIN_APK="" EXPECTED_SIGNER_SHA256="$EXPECTED_SIGNER_SHA256" \
+              PREBUILT_USB_TOOLS_ASSET="build/prebuilt-usb-tools/oronix-usb-tools"
           "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix-usbbridge.apk
           cp build/oronix-usbbridge.apk "$RELEASE_APK"
 
@@ -87,7 +140,8 @@ jobs:
           KEY_ALIAS="$KEY_ALIAS" \
           KEYSTORE_PASS="$KEYSTORE_PASS" \
           KEY_PASS="${KEY_PASS:-$KEYSTORE_PASS}" \
-            make apk BUILD_TYPE=debug ORONIX_MAIN_APK="" EXPECTED_SIGNER_SHA256="$EXPECTED_SIGNER_SHA256"
+            make apk BUILD_TYPE=debug ORONIX_MAIN_APK="" EXPECTED_SIGNER_SHA256="$EXPECTED_SIGNER_SHA256" \
+              PREBUILT_USB_TOOLS_ASSET="build/prebuilt-usb-tools/oronix-usb-tools"
           "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix-usbbridge.apk
           cp build/oronix-usbbridge.apk "$DEBUG_APK"
 

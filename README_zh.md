@@ -8,7 +8,7 @@
 
 [English](README.md) | 简体中文 | [Releases](https://github.com/Era-Nova/oronix-usbbridge/releases) | [文档](#文档导航) | [Oronix 主程序](https://github.com/Era-Nova/oronix)
 
-`Android 10+ (API 29–35)` · `约 45 KB R8 APK` · `零权限 / 零原生 .so` · `IPC 协议 v1` · `GPL-3.0 / 商业授权`
+`Android 10+ (API 29–35)` · `纯 Java 11 + 静态 ARM64 CLI 资产` · `零权限 / 零原生 .so` · `IPC v1 / VUSB / VTTY` · `GPL-3.0 / 商业授权`
 
 </div>
 
@@ -36,7 +36,7 @@ Oronix 将 USB Host 桥接拆分为独立伴生包（`today.honkai.oronix.usbbri
 | **默认禁用的可选插入接管器** | `UsbBridgeAttachActivity` 默认 `android:enabled="false"`，仅能由用户在伴侣 UI 中本地启用或关闭。 |
 | **零滞留 USB 文件描述符** | `TX_OPEN_DEVICE` 通过 `ParcelFileDescriptor.fromFd()` 复制内核 FD 并在 `finally` 中立即关闭 `UsbDeviceConnection`，再经 `PARCELABLE_WRITE_RETURN_VALUE` 移交宿主并保证异常时关闭，伴侣进程绝不滞留句柄。 |
 | **严格叶互斥锁与 API 29+ 防护** | `UsbBridgeHub.lock` 绝不跨越 Binder IPC、`UsbManager` 或 `PackageManager` 调用；未授权时绝不调用 `UsbDevice.getSerialNumber()`，并完整捕获 `SecurityException`。 |
-| **极简可审计纯 Java** | 正式包约 `45 KB`（R8 裁剪，免 Gradle、免 NDK），**0** 个原生 `.so` 库、**0** 个 AndroidX 依赖，并加固 Manifest（`allowBackup="false"`、`fullBackupContent="false"`、`extractNativeLibs="false"`、`usesCleartextTraffic="false"`）。 |
+| **可审计纯 Java + 静态 CLI 资产门禁** | 正式包约 `135 KB`（R8 裁剪，免 Gradle、免 NDK），**0** 个原生 `.so` 库、**0** 个 `NATIVE` DEX 方法、**0** 个 AndroidX 依赖，并加固 Manifest（`allowBackup="false"`、`fullBackupContent="false"`、`extractNativeLibs="false"`、`usesCleartextTraffic="false"`）；内嵌静态 `aarch64-linux-musl` 多合一资产 `assets/bin/arm64-v8a/oronix-usb-tools`（由门禁 6 严格校验 `ELF64 LE EM_AARCH64`、`0 PT_INTERP`、`0 DT_NEEDED`，伴生 APK 自身绝不执行该资产）。 |
 
 [查看完整安全架构与冻结协议规范 →](docs/zh-CN/security-and-protocol.md)
 
@@ -52,9 +52,9 @@ Oronix 将 USB Host 桥接拆分为独立伴生包（`today.honkai.oronix.usbbri
 
 ---
 
-## Linux 命令行工具（`cli/`）
+## Linux 命令行工具（`cli/` 与 `oronix-usb-tools`）
 
-本仓库提供三个零外部依赖的纯 C11 可移植 Linux 命令行工具（位于 [`cli/`](cli/)）：
+本仓库提供零外部依赖的纯 C11 可移植 Linux 命令行工具套件（位于 [`cli/`](cli/)），既可独立编译运行，也合并为静态 `aarch64-linux-musl` 多合一工具 `oronix-usb-tools`（`cli/oronix_usb_tools_main.c`，随伴生 APK 打包在 `assets/bin/arm64-v8a/oronix-usb-tools`）：
 
 ### 1. `oronix-usb` — 设备枚举、授权与 FD 移交（`cli/oronix-usb.c`）
 
@@ -71,9 +71,9 @@ oronix-usb -e my-flasher --opt /dev/bus/usb/001/002
                                            # 导出 ORONIX_USB_FD=<fd> 并执行 my-flasher --opt <fd>
 ```
 
-### 2. `oronix-usb-serial` — 用户态 USB 转串口桥接器（`cli/oronix-usb-serial.c`）
+### 2. `oronix-usb-serial` — 用户态 USB 转串口桥接器与虚拟串口守护进程（`cli/oronix-usb-serial.c`、`cli/vtty_daemon.c`）
 
-纯 C11 Linux `usbfs` 用户态串口驱动，自动识别 **CDC-ACM**（ESP32-S3/C3/C6、RP2040、Arduino Uno R4/Leonardo、STM32 VCP、CH9102/CH343）、**WCH CH340/CH341**、**Silicon Labs CP210x**、**FTDI FT232R/H/2232/4232**（自动剥离每包 2 字节状态头）与 **Prolific PL2303**，支持直接打开 `/dev/bus/usb/BBB/DDD`（经 `janux` `vusb` 透明拦截）或 `--fd <N>` / `$ORONIX_USB_FD`：
+纯 C11 Linux `usbfs` 用户态串口驱动，自动识别 **CDC-ACM**（ESP32-S3/C3/C6、RP2040、Arduino Uno R4/Leonardo、STM32 VCP、WCH CH343 `1a86:55d3` / CH9102 `1a86:55d4` 优先 CDC 并支持 CH340 回退）、**WCH CH340/CH341**、**Silicon Labs CP210x**、**FTDI FT232R/H/2232/4232/FT-X**（自动剥离每包 2 字节状态头）与 **Prolific PL2303/PL2303G**。支持直接打开 `/dev/bus/usb/BBB/DDD`（经 `janux` `vusb` 透明拦截）、`--fd <N>` / `$ORONIX_USB_FD`，以及独立拆分的单线程异步 URB `--vtty-daemon` 引擎（`cli/vtty_daemon.c`，冻结协议 `VTTY_MAGIC` `"TTY1"` v1），向容器透明暴露 `/dev/ttyACM*` 与 `/dev/ttyUSB*`：
 
 ```bash
 # RFC 2217 TCP 串口服务（默认仅监听 127.0.0.1；完整支持动态波特率切换与 DTR/RTS 自动复位）
@@ -82,6 +82,9 @@ esptool.py --port rfc2217://127.0.0.1:4000 --baud 921600 chip_id
 
 # Linux PTY 伪终端模式并创建固定软链接（适配 minicom、screen、picocom、pyserial）
 oronix-usb-serial --pty /tmp/ttyUSB0 --baud 115200 /dev/bus/usb/001/002
+
+# 单线程虚拟串口守护进程（配合 janux vtty 暴露 /dev/ttyACM* 与 /dev/ttyUSB*）
+oronix-usb-serial --vtty-daemon /run/oronix/vtty
 
 # 或配合 oronix-usb -e 继承内核 FD 运行
 oronix-usb -e oronix-usb-serial --rfc2217 4000 /dev/bus/usb/001/002
@@ -118,7 +121,7 @@ oronix-usb-flash --write /dev/bus/usb/001/003 --in linux.img --yes-overwrite-dev
 
 | 文档 | 内容摘要 |
 | :--- | :--- |
-| [安全架构与冻结协议规范](docs/zh-CN/security-and-protocol.md) | UID 隔离、双向单签名校验、伴侣策略上限、Binder IPC v1 与 `VUSB_CTL_MAGIC`（`"USB1"`）线缆协议 |
+| [安全架构与冻结协议规范](docs/zh-CN/security-and-protocol.md) | UID 隔离、双向单签名校验、伴侣策略上限、Binder IPC v1、`VUSB_CTL_MAGIC`（`"USB1"`）与 `VTTY_MAGIC`（`"TTY1"`）线缆协议 |
 | [从源码构建与测试](docs/zh-CN/building.md) | 免 Gradle / 免 NDK 构建、C11 CLI 编译测试、签名链、5 项静态与 7 项产物门禁、CI/发版流程 |
 | [贡献者与 AI Agent 指南](AGENTS.md) | 不可突破架构红线、仓库目录与共享契约同步规范 |
 | [贡献指南](CONTRIBUTING.md) | `GPL-3.0-only` 与商业双授权贡献条款及 PR 自检 |
@@ -130,15 +133,16 @@ oronix-usb-flash --write /dev/bus/usb/001/003 --in linux.img --yes-overwrite-dev
 
 ## 从源码构建
 
-构建 APK 仅需 **JDK 11+**（推荐 JDK 21）与 **Android SDK**（`build-tools` + `android.jar`），编译 Linux CLI 仅需标准 C11 编译器（`cc`）——**免 Gradle、免 Android NDK**。
+构建 APK 需 **JDK 11+**（推荐 JDK 21）、**Android SDK**（`build-tools` + `android.jar`）及 `aarch64-linux-musl` C 编译器（`MUSL_CC`，或传入 `PREBUILT_USB_TOOLS_ASSET`），宿主机编译测试 Linux CLI 仅需标准 C11 编译器（`cc`）——**免 Gradle、免 Android NDK**。
 
 ```bash
 ./tools/check-arch.sh          # 执行 5 项静态架构与 Manifest 卫生门禁
 make test                      # 运行独立纯 JVM 单元测试 UsbBridgeLogicTest
-make test-cli                  # 编译并测试可移植 Linux CLI（SOCK_SEQPACKET + SCM_RIGHTS）
-make apk                       # 编译、R8 裁剪、签名并执行 7 项产物门禁 -> build/oronix-usbbridge.apk
+make test-cli                  # 编译并测试 C11 CLI、多合一工具与 --vtty-daemon（4 套测试）
+make usb-tools-asset           # 构建静态 aarch64-linux-musl 多合一资产
+make apk                       # 编译、R8 裁剪、内嵌资产、签名并执行 7 项产物门禁 -> build/oronix-usbbridge.apk
 make apk BUILD_TYPE=debug      # 构建未裁剪调试版 APK（d8 --debug）
-make check-sync                # 比对 4 个共享 Java 契约与 jx_vusb_proto.h 和 ../../wmdroid 是否字节一致
+make check-sync                # 比对 4 个共享 Java 契约与 jx_vusb_proto.h / jx_vtty_proto.h 和 ../../wmdroid 是否字节一致
 ```
 
 [完整构建、签名与门禁指南 →](docs/zh-CN/building.md)

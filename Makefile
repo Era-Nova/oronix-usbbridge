@@ -27,10 +27,18 @@ MUSL_STRIP ?= $(shell \
 	elif command -v aarch64-linux-musl-strip >/dev/null 2>&1; then command -v aarch64-linux-musl-strip; \
 	elif command -v aarch64-unknown-linux-musl-strip >/dev/null 2>&1; then command -v aarch64-unknown-linux-musl-strip; \
 	elif command -v llvm-strip >/dev/null 2>&1; then command -v llvm-strip; \
+	elif [ "$$(uname -m)" = "aarch64" ] && command -v strip >/dev/null 2>&1; then command -v strip; \
 	fi)
+PREBUILT_USB_TOOLS_ASSET ?=
 USB_TOOLS_ASSET := build/assets/bin/arm64-v8a/oronix-usb-tools
+USB_TOOLS_CC_BASE := $(notdir $(firstword $(MUSL_CC)))
+ifeq ($(USB_TOOLS_CC_BASE),musl-gcc)
+USB_TOOLS_CFLAGS := -std=c11 -Os -fno-pie -ffunction-sections -fdata-sections -Wall -Wextra -Werror
+USB_TOOLS_LDFLAGS := -static -no-pie -Wl,--gc-sections
+else
 USB_TOOLS_CFLAGS := -std=c11 -Os -fPIE -ffunction-sections -fdata-sections -Wall -Wextra -Werror
 USB_TOOLS_LDFLAGS := -static-pie -Wl,--gc-sections
+endif
 
 KEYSTORE_PROPERTIES ?=
 KEYSTORE ?=
@@ -99,23 +107,39 @@ test-cli:
 	$(MAKE) -C cli test
 
 usb-tools-asset:
-	@if [ -z "$(strip $(MUSL_CC))" ]; then \
-		echo "ERROR: no aarch64-linux-musl compiler found (set MUSL_CC=... or install aarch64-linux-musl-gcc / zig)" >&2; \
-		exit 1; \
-	fi
-	@rm -rf build/usb-tools-obj "$(USB_TOOLS_ASSET)"
-	@mkdir -p build/usb-tools-obj "$$(dirname "$(USB_TOOLS_ASSET)")"
-	$(MUSL_CC) $(USB_TOOLS_CFLAGS) -DORONIX_USB_MULTICALL -c -o build/usb-tools-obj/oronix_usb.o cli/oronix-usb.c
-	$(MUSL_CC) $(USB_TOOLS_CFLAGS) -pthread -DORONIX_USB_MULTICALL -c -o build/usb-tools-obj/oronix_usb_serial.o cli/oronix-usb-serial.c
-	$(MUSL_CC) $(USB_TOOLS_CFLAGS) -DORONIX_USB_MULTICALL -c -o build/usb-tools-obj/oronix_usb_flash.o cli/oronix-usb-flash.c
-	$(MUSL_CC) $(USB_TOOLS_CFLAGS) -c -o build/usb-tools-obj/main.o cli/oronix_usb_tools_main.c
-	$(MUSL_CC) $(USB_TOOLS_CFLAGS) $(USB_TOOLS_LDFLAGS) -pthread -o "$(USB_TOOLS_ASSET)" \
-		build/usb-tools-obj/oronix_usb.o \
-		build/usb-tools-obj/oronix_usb_serial.o \
-		build/usb-tools-obj/oronix_usb_flash.o \
-		build/usb-tools-obj/main.o
-	@if [ -n "$(strip $(MUSL_STRIP))" ]; then \
-		"$(MUSL_STRIP)" --strip-all "$(USB_TOOLS_ASSET)"; \
+	@if [ -n "$(strip $(PREBUILT_USB_TOOLS_ASSET))" ]; then \
+		if [ ! -r "$(PREBUILT_USB_TOOLS_ASSET)" ]; then \
+			echo "ERROR: PREBUILT_USB_TOOLS_ASSET not readable: $(PREBUILT_USB_TOOLS_ASSET)" >&2; \
+			exit 1; \
+		fi; \
+		mkdir -p "$$(dirname "$(USB_TOOLS_ASSET)")"; \
+		src_real="$$(realpath "$(PREBUILT_USB_TOOLS_ASSET)")"; \
+		dst_real="$$(realpath -m "$(USB_TOOLS_ASSET)")"; \
+		if [ "$$src_real" != "$$dst_real" ]; then \
+			cp -f "$(PREBUILT_USB_TOOLS_ASSET)" "$(USB_TOOLS_ASSET)"; \
+		fi; \
+		chmod 0755 "$(USB_TOOLS_ASSET)"; \
+	else \
+		if [ -z "$(strip $(MUSL_CC))" ]; then \
+			echo "ERROR: no aarch64-linux-musl compiler found (set MUSL_CC=... or PREBUILT_USB_TOOLS_ASSET=... or install aarch64-linux-musl-gcc / musl-gcc / zig)" >&2; \
+			exit 1; \
+		fi; \
+		rm -rf build/usb-tools-obj "$(USB_TOOLS_ASSET)"; \
+		mkdir -p build/usb-tools-obj "$$(dirname "$(USB_TOOLS_ASSET)")"; \
+		$(MUSL_CC) $(USB_TOOLS_CFLAGS) -DORONIX_USB_MULTICALL -c -o build/usb-tools-obj/oronix_usb.o cli/oronix-usb.c; \
+		$(MUSL_CC) $(USB_TOOLS_CFLAGS) -pthread -DORONIX_USB_MULTICALL -c -o build/usb-tools-obj/oronix_usb_serial.o cli/oronix-usb-serial.c; \
+		$(MUSL_CC) $(USB_TOOLS_CFLAGS) -pthread -c -o build/usb-tools-obj/vtty_daemon.o cli/vtty_daemon.c; \
+		$(MUSL_CC) $(USB_TOOLS_CFLAGS) -DORONIX_USB_MULTICALL -c -o build/usb-tools-obj/oronix_usb_flash.o cli/oronix-usb-flash.c; \
+		$(MUSL_CC) $(USB_TOOLS_CFLAGS) -c -o build/usb-tools-obj/main.o cli/oronix_usb_tools_main.c; \
+		$(MUSL_CC) $(USB_TOOLS_CFLAGS) $(USB_TOOLS_LDFLAGS) -pthread -o "$(USB_TOOLS_ASSET)" \
+			build/usb-tools-obj/oronix_usb.o \
+			build/usb-tools-obj/oronix_usb_serial.o \
+			build/usb-tools-obj/vtty_daemon.o \
+			build/usb-tools-obj/oronix_usb_flash.o \
+			build/usb-tools-obj/main.o; \
+		if [ -n "$(strip $(MUSL_STRIP))" ]; then \
+			"$(MUSL_STRIP)" --strip-all "$(USB_TOOLS_ASSET)"; \
+		fi; \
 	fi
 	@ls -lh "$(USB_TOOLS_ASSET)"
 

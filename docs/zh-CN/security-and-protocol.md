@@ -2,7 +2,7 @@
 
 # 安全架构与冻结线缆协议规范（v1）
 
-Oronix UsbBridge（`today.honkai.oronix.usbbridge`）围绕 **Linux 内核 UID 物理隔离**、**读取 Parcel 前双向单签名鉴权**、**零滞留 USB 文件描述符移交** 以及与 [Oronix](https://github.com/Era-Nova/oronix)（`today.honkai.oronix`）共享的两套冻结 v1 协议设计。
+Oronix UsbBridge（`today.honkai.oronix.usbbridge`）围绕 **Linux 内核 UID 物理隔离**、**读取 Parcel 前双向单签名鉴权**、**零滞留 USB 文件描述符移交** 以及与 [Oronix](https://github.com/Era-Nova/oronix)（`today.honkai.oronix`）共享的三套冻结 v1 协议（Binder IPC v1、`VUSB_CTL_MAGIC` `"USB1"` 与 `VTTY_MAGIC` `"TTY1"`）设计。
 
 ---
 
@@ -42,7 +42,7 @@ flowchart LR
 - **零 Android 权限**：`AndroidManifest.xml` 声明 **0** 个 `<uses-permission>`、`<uses-permission-sdk-23>` 或 `<permission*>`（零 `INTERNET`、零存储、零定位），仅声明 `<uses-feature android:name="android.hardware.usb.host" android:required="false" />`。
 - **默认关闭的插入接管器**：`UsbBridgeAttachActivity` 声明 `android:enabled="false"`、`android:excludeFromRecents="true"`、`android:noHistory="true"` 并绑定 `@xml/usb_device_filter`，安装伴生包绝不抢占其他应用的 USB 插入弹窗。
 - **加固 `<application>` 与协议元数据**：`allowBackup="false"`、`fullBackupContent="false"`、`extractNativeLibs="false"`、`usesCleartextTraffic="false"`、`<queries>` 仅包含 `today.honkai.oronix`，并声明 `today.honkai.oronix.usbbridge.PROTOCOL_VERSION = 1`。
-- **零原生 `.so` 与零 AndroidX**：APK 中 **0** 个 `lib/` 或 `*.so` 条目、**0** 个 `NATIVE` DEX 方法、**0** 个 `Landroidx/` / `AlertDialog` / `Spinner` 引用，正式包严格 `<= 102,400 B`（R8 典型体积约 `45 KB`）。
+- **零原生 `.so`、零 AndroidX 与静态 CLI 资产门禁**：APK 中 **0** 个 `lib/` 或 `*.so` 条目、**0** 个 `NATIVE` DEX 方法、**0** 个 `Landroidx/` / `AlertDialog` / `Spinner` 引用；随包附带静态 `aarch64-linux-musl` 多合一资产 `assets/bin/arm64-v8a/oronix-usb-tools`（DEFLATE 压缩，由门禁 6 严格校验 `ELF64 LE EM_AARCH64`、`0 PT_INTERP` 与 `0 DT_NEEDED`；伴生 APK 自身绝不执行该资产，且已移除旧 APK 体积上限）。
 
 ---
 
@@ -123,12 +123,21 @@ flowchart LR
 
 ---
 
-## 6. 独立用户态 USB 工具安全设计（`cli/oronix-usb-serial.c`、`cli/oronix-usb-flash.c`）
+## 6. 冻结虚拟串口协议（`cli/jx_vtty_proto.h`）与独立用户态 USB 工具
 
-- **`oronix-usb-serial`**：
-  - 支持直接打开 `/dev/bus/usb/BBB/DDD`（经 `janux` `vusb` 透明拦截）或继承 usbfs FD（`--fd <N>` / `$ORONIX_USB_FD`）。
+- **冻结 `VTTY_MAGIC`（`"TTY1"`）v1 线缆协议（`cli/jx_vtty_proto.h`）**：
+  - 与 `wmdroid/janux/include/jx_vtty_proto.h` 保持逐字节同步（`make check-sync`）。
+  - 容器内标准挂载目录 `/run/oronix/vtty`，提供 `data`（`SOCK_STREAM`，建连先同步返回 8 字节 `struct vtty_open_ack`，客户端绑定抽象命名空间地址 `\0oxtt:<a|u><idx><r|w>:<16-hex-cookie>`）与 `ctl`（`SOCK_SEQPACKET`，传输 40 字节 `struct vtty_ctl_req` / 16 字节 `struct vtty_ctl_resp`，覆盖 Linux LP64 `TCGETS`/`TCSETS*`/`TCGETS2`/`TCSETS*2`/`TIOCM*`/`TIOCOUTQ`/`TCSBRK`/`TCFLSH`/`TIOCSBRK`/`TIOCCBRK`/`TIOCEXCL`/`TIOCNXCL` 与 `VTTY_CMD_FLOCK`）。
+- **`oronix-usb-serial`（`cli/oronix-usb-serial.c`）与 `--vtty-daemon`（`cli/vtty_daemon.c`）**：
+  - 5 类串口芯片协议、描述符解析与传输定义收敛于 `cli/usb_serial_internal.h`；支持 CDC-ACM（含 WCH CH343 `1a86:55d3` / CH9102 `1a86:55d4` 优先 CDC 并支持 CH340 回退）、WCH CH340/CH341、Silicon Labs CP210x、FTDI（按包剥离 2 字节状态头）与 Prolific PL2303/PL2303G。
   - **默认回环绑定防暴露**：`--rfc2217 [host:]port` 默认绑定 `127.0.0.1`，未显式传入 `--allow-non-loopback` 时严格拒绝任何非回环地址（如 `0.0.0.0`、`[::]`、局域网 IP）；子协商缓冲硬上限 64 字节防 DoS，双向完整执行 `IAC (0xFF)` 转义。
-  - 自动识别 CDC-ACM、WCH CH340/CH341/CH9102/CH343、Silicon Labs CP210x、FTDI（按包剥离 2 字节状态头）与 Prolific PL2303。
-- **`oronix-usb-flash`**：
+  - **`--vtty-daemon` 运行时加固（`cli/vtty_daemon.c`）**：
+    - 单线程异步 URB 引擎，枚举期间绝不打开 `usbfs`，仅在首个客户端打开端口时惰性声明串口接口（不触碰 ESP32-S3 JTAG 等非串口接口），并提供 10 秒拔出槽位宽限保留。
+    - **真实截止时间 `poll()` 休眠**：精确计算 `next_rescan_ms`、`next_uevent_retry_ms`、活跃 `PEND_*` 控制超时与 `SLOT_RESERVED` `grace_until_ms` 中最早截止时间（上限 60 秒），彻底消除空闲 20 Hz 轮询唤醒。
+    - **按需 `dev-view` 与真实 `/dev` 快照**：0 个活跃虚拟串口时不创建 `<vttyDir>/dev-view`（让 `janux` 直接回退至宿主真实 `/dev`）；在 `0 → >0` 时先于临时目录 `dev-view.tmp` 对真实 `/dev` 做最佳努力快照并叠加 SELinux 安全探测（`input`、`bus`、`dri`、`hidraw0..15`）与基线节点后原子 `rename`，当最后一个端口拔出归零时原子移除 `dev-view`。
+    - **独占 `.lock` 与 inode 守卫清理**：启动前先对 `<vttyDir>/.lock` 获取非阻塞排他 `flock(LOCK_EX | LOCK_NB)`，冲突时立即退出且不触碰 `<vttyDir>`；绑定 `ctl`/`data` 后记录 `(st_dev, st_ino)`，退出清理前校验 inode 归属，避免旧进程退出误删新守护进程套接字与目录。
+- **`oronix-usb-flash`（`cli/oronix-usb-flash.c`）**：
   - 实现 USB Mass Storage SCSI Bulk-Only Transport（`class=0x08, subclass=0x06, protocol=0x50`），对 31 字节 CBW（`USBC`）与 13 字节 CSW（`USBS`）执行签名、Tag、状态与 residue 强校验，并在 STALL 或 Phase Error 时执行 `USBDEVFS_CLEAR_HALT` 与 BOT Reset Recovery。
   - **防误擦写安全闸门**：默认运行只读 `--info`（退出时尝试 `--reattach`）；`--write` 必须显式指定 `--yes-overwrite-device`，拒绝空文件、非常规文件与超容量镜像（无溢出 `uint64_t` LBA 边界校验），以 64 KiB 分块自动选择 `WRITE(10)`/`WRITE(16)`，写入后执行 `SYNCHRONIZE CACHE (10)` 并支持逐字节 `--verify` 回读校验。
+- **静态多合一二进制（`cli/oronix_usb_tools_main.c`）**：
+  - 将 `oronix-usb`、`oronix-usb-serial`（含 `vtty_daemon.c`）与 `oronix-usb-flash` 合并为 `assets/bin/arm64-v8a/oronix-usb-tools`，支持按 `basename(argv[0])` 符号链接或子命令分发。

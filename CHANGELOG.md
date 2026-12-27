@@ -7,14 +7,40 @@ Each release entry is automatically extracted by `.github/workflows/release.yml`
 
 ### 中文
 
+#### 新增功能
+- 新增 `--vtty-daemon` 虚拟串口引擎与静态 ARM64 多合一工具资产 `oronix-usb-tools`
+  - 同步冻结协议头文件 `cli/jx_vtty_proto.h`（`VTTY_MAGIC` `"TTY1"` v1）并纳入 `tools/check-arch.sh` 与 `tools/check-contract-sync.sh` 逐字节校验
+  - 新增静态 `aarch64-linux-musl` 多合一入口 `cli/oronix_usb_tools_main.c`（合并 `oronix-usb`、`oronix-usb-serial` 与 `oronix-usb-flash`），随伴生 APK 内嵌于 `assets/bin/arm64-v8a/oronix-usb-tools`（仍保持零权限、零 `lib/*.so`、零 `NATIVE` DEX），并在 `tools/verify-apk.py` 门禁 6 校验 `ELF64 LE EM_AARCH64`、零 `PT_INTERP` 与零 `DT_NEEDED`
+
 #### 优化改进
+- 拆分 `cli/vtty_daemon.c` 并修复 `--vtty-daemon` 空闲功耗、`/dev` 枚举退化与并发退出竞态
+  - 将 `--vtty-daemon` 从 `cli/oronix-usb-serial.c` 独立拆分至 `cli/vtty_daemon.c` 与内部头文件 `cli/usb_serial_internal.h`，支持 CDC-ACM、WCH CH343（`1a86:55d3`）/CH340、CP210x、FTDI 与 PL2303
+  - 消除 50 ms 空闲 `poll()` 轮询钳制，改为按 `next_rescan_ms`、`next_uevent_retry_ms`、活跃 `PEND_*` 超时及 `SLOT_RESERVED` `grace_until_ms` 精确休眠（降低空闲唤醒约 95%）
+  - 将 `<vttyDir>/dev-view` 改为按需原子创建/销毁：0 个活跃虚拟串口时不创建（回退真实 `/dev`），0→>0 时先经 `dev-view.tmp` 最佳努力快照真实 `/dev` 并叠加 SELinux 兼容探测（`input`/`bus`/`dri`/`hidraw0..15`）与基线节点后原子 `rename`，归零时原子移除
+  - 启动时先对 `<vttyDir>/.lock` 获取非阻塞排他 `flock` 防止重复实例破坏目录，并在退出前校验 `ctl`/`data` 套接字 `(st_dev, st_ino)` 防止旧进程误删新守护进程套接字；新增覆盖上述行为及 `_FORTIFY_SOURCE=3` 的 `cli/test_vtty_daemon.c` 回归测试
+- 增强 `Makefile` 与 CI/发版工作流的 ARM64 静态 musl 资产构建可移植性
+  - `Makefile` 新增 `PREBUILT_USB_TOOLS_ASSET` 复用机制，并为原生 ARM64 `musl-gcc` 自动切换 `-static -no-pie -Wl,--gc-sections`（跨编译 `aarch64-*-musl-gcc` 保持 `-static-pie`）
+  - `.github/workflows/ci.yml` 与 `.github/workflows/release.yml` 新增 `ubuntu-24.04-arm` 原生 `build-usb-tools` 任务（`musl-tools`、ARM64 `make test-cli`、`make usb-tools-asset` 与 `readelf` 0 `PT_INTERP`/0 `DT_NEEDED` 校验），供下游 APK 任务消费
 - 发版流水线支持自动发布去中心化 `release-meta` 清单与防降级校验
   - 新增纯 Python 标准库清单生成器 `tools/gen-release-manifest.py` 与单元测试 `tools/test_gen_release_manifest.py`，严格校验 Schema v1、官方组织 URL 白名单、`id`/`packageName`/`minHostVersionCode`（默认 `28`）与 SHA-256
   - `.github/workflows/release.yml` 在每次发版附带 `release-manifest.json` 资产；正式版标签（不含 `-`）使用掩码环境变量鉴权与 `--check-downgrade-against` 防降级检查自动推送单提交孤立分支 `release-meta`，供 `Oronix >= 0.5.10` 单跳直读检查更新
 
 ### English
 
+#### Added
+- Add `--vtty-daemon` virtual serial engine and static ARM64 multi-call asset `oronix-usb-tools`
+  - Syncs the frozen `cli/jx_vtty_proto.h` (`VTTY_MAGIC` `"TTY1"` v1) contract and enforces byte-for-byte parity in `tools/check-arch.sh` and `tools/check-contract-sync.sh`
+  - Adds the multi-call dispatcher `cli/oronix_usb_tools_main.c` (`oronix-usb`, `oronix-usb-serial`, `oronix-usb-flash`) embedded as static `aarch64-linux-musl` `assets/bin/arm64-v8a/oronix-usb-tools` (preserving 0 permissions, 0 `lib/*.so`, 0 `NATIVE` DEX) with Gate 6 ELF64 `EM_AARCH64` / 0 `PT_INTERP` / 0 `DT_NEEDED` verification in `tools/verify-apk.py`
+
 #### Improved
+- Split `cli/vtty_daemon.c` and harden `--vtty-daemon` idle power, `/dev` enumeration, and concurrent shutdown safety
+  - Extracts `--vtty-daemon` out of `cli/oronix-usb-serial.c` into `cli/vtty_daemon.c` with shared internal header `cli/usb_serial_internal.h` across all 5 serial chipsets including CH343 (`1a86:55d3`) CDC-first/CH340 fallback
+  - Replaces the 50 ms `poll()` clamp with exact earliest-deadline sleep across `next_rescan_ms`, `next_uevent_retry_ms`, active `PEND_*` ctl deadlines, and `SLOT_RESERVED` `grace_until_ms` (~95% fewer idle wakeups)
+  - Makes `<vttyDir>/dev-view` conditional and atomic: absent at 0 active ports (transparent fallback to real `/dev`), staged via `dev-view.tmp` with best-effort real `/dev` snapshot + SELinux-safe probes (`input`, `bus`, `dri`, `hidraw0..15`) + baseline entries on `0 -> >0` transition, and atomically removed when count returns to `0`
+  - Guards daemon startup with non-blocking `flock` on `<vttyDir>/.lock` and verifies `(st_dev, st_ino)` of bound `ctl`/`data` sockets before shutdown cleanup; expands `cli/test_vtty_daemon.c` regressions and verifies `_FORTIFY_SOURCE=3 -Wall -Wextra -Werror`
+- Improve ARM64 static musl asset portability across `Makefile`, CI, and release workflows
+  - Adds `PREBUILT_USB_TOOLS_ASSET` support to `Makefile` and automatically selects `-static -no-pie -Wl,--gc-sections` when building with native ARM64 `musl-gcc` while preserving `-static-pie` for cross `aarch64-*-musl-gcc`
+  - Adds a native `ubuntu-24.04-arm` `build-usb-tools` job (`musl-tools`, ARM64 `make test-cli`, `make usb-tools-asset`, `readelf` 0 `PT_INTERP`/0 `DT_NEEDED` gate) in `.github/workflows/ci.yml` and `.github/workflows/release.yml` feeding `PREBUILT_USB_TOOLS_ASSET` to downstream APK jobs
 - Auto-publish decentralized `release-meta` manifests with anti-downgrade guard in the release workflow
   - Adds pure-stdlib `tools/gen-release-manifest.py` and offline `tools/test_gen_release_manifest.py` validating Schema v1, official org URL allowlists, `id`/`packageName`/`minHostVersionCode` (`28`), and release APK SHA-256
   - Updates `.github/workflows/release.yml` to attach `release-manifest.json` on every release and automatically publish a single-commit orphan `release-meta` branch on stable tags (with masked env auth and `--check-downgrade-against` downgrade protection) for single-hop discovery in `Oronix >= 0.5.10`

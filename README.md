@@ -8,7 +8,7 @@ Zero-network, zero-permission Android USB Host companion APK and portable Linux 
 
 English | [简体中文](README_zh.md) | [Releases](https://github.com/Era-Nova/oronix-usbbridge/releases) | [Docs](#documentation) | [Oronix Main App](https://github.com/Era-Nova/oronix)
 
-`Android 10+ (API 29–35)` · `~45 KB R8 APK` · `0 Permissions / 0 Native .so` · `IPC Protocol v1` · `GPL-3.0 / Commercial`
+`Android 10+ (API 29–35)` · `Pure Java 11 + Static ARM64 CLI Asset` · `0 Permissions / 0 Native .so` · `IPC v1 / VUSB / VTTY` · `GPL-3.0 / Commercial`
 
 </div>
 
@@ -36,7 +36,7 @@ Oronix isolates this USB Host bridge into a dedicated companion APK (`today.honk
 | **Non-Intrusive Opt-in Attach Handler** | `UsbBridgeAttachActivity` is `android:enabled="false"` by default and can only be toggled locally via `PackageManager.setComponentEnabledSetting`. |
 | **Zero Retained USB FDs** | On `TX_OPEN_DEVICE`, UsbBridge duplicates `UsbDeviceConnection`'s kernel FD via `ParcelFileDescriptor.fromFd()`, closes `UsbDeviceConnection` immediately in `finally`, and transfers ownership via `PARCELABLE_WRITE_RETURN_VALUE` with guaranteed close on exception. |
 | **Strict Leaf Mutex & API 29+ Guards** | `UsbBridgeHub.lock` is never held across Binder IPC, `UsbManager`, or `PackageManager` calls. `UsbDevice.getSerialNumber()` is never called without permission and always guarded against `SecurityException`. |
-| **Tiny, Auditable Pure Java** | `~45 KB` release APK (R8-shrunk, Gradle-free, NDK-free), **0** native `.so` libraries, **0** AndroidX dependencies, hardened Manifest (`allowBackup="false"`, `fullBackupContent="false"`, `extractNativeLibs="false"`, `usesCleartextTraffic="false"`). |
+| **Auditable Pure Java + Verified Static CLI Asset** | Release APK (`~135 KB`, R8-shrunk, Gradle-free, NDK-free) contains **0** native `.so` libraries, **0** `NATIVE` DEX methods, and **0** AndroidX dependencies, with hardened Manifest (`allowBackup="false"`, `fullBackupContent="false"`, `extractNativeLibs="false"`, `usesCleartextTraffic="false"`). Bundles the static `aarch64-linux-musl` multi-call binary at `assets/bin/arm64-v8a/oronix-usb-tools` (verified by Gate 6 for `ELF64 LE EM_AARCH64`, `0 PT_INTERP`, `0 DT_NEEDED`; never executed by the companion APK itself). |
 
 [Full Security Architecture & Frozen Protocol Reference →](docs/security-and-protocol.md)
 
@@ -52,9 +52,9 @@ Oronix isolates this USB Host bridge into a dedicated companion APK (`today.honk
 
 ---
 
-## Linux CLI Tools (`cli/`)
+## Linux CLI Tools (`cli/` & `oronix-usb-tools`)
 
-This repository ships three portable, zero-dependency C11 Linux CLIs under [`cli/`](cli/):
+This repository ships a portable, zero-dependency pure-C11 Linux CLI suite under [`cli/`](cli/), available both as standalone binaries and as the static `aarch64-linux-musl` multi-call binary `oronix-usb-tools` (`cli/oronix_usb_tools_main.c`, bundled in the companion APK at `assets/bin/arm64-v8a/oronix-usb-tools`):
 
 ### 1. `oronix-usb` — Control & FD Handoff (`cli/oronix-usb.c`)
 
@@ -71,9 +71,9 @@ oronix-usb -e my-flasher --opt /dev/bus/usb/001/002
                                            # export ORONIX_USB_FD=<fd>, and exec my-flasher --opt <fd>
 ```
 
-### 2. `oronix-usb-serial` — Userspace USB-to-Serial Bridge (`cli/oronix-usb-serial.c`)
+### 2. `oronix-usb-serial` — Userspace USB-to-Serial Bridge & Virtual TTY Daemon (`cli/oronix-usb-serial.c`, `cli/vtty_daemon.c`)
 
-Pure-C11 Linux `usbfs` userspace serial driver supporting **CDC-ACM** (ESP32-S3/C3/C6, RP2040, Arduino Uno R4/Leonardo, STM32 VCP, CH9102/CH343), **WCH CH340/CH341**, **Silicon Labs CP210x**, **FTDI FT232R/H/2232/4232** (with 2-byte status header stripping), and **Prolific PL2303**. Works directly on `/dev/bus/usb/BBB/DDD` (via `janux` `vusb`) or `--fd <N>` / `$ORONIX_USB_FD`:
+Pure-C11 Linux `usbfs` userspace serial driver supporting **CDC-ACM** (ESP32-S3/C3/C6, RP2040, Arduino Uno R4/Leonardo, STM32 VCP, WCH CH343 `1a86:55d3` / CH9102 `1a86:55d4` CDC-first with CH340 fallback), **WCH CH340/CH341**, **Silicon Labs CP210x**, **FTDI FT232R/H/2232/4232/FT-X** (with 2-byte status header stripping), and **Prolific PL2303/PL2303G**. Works directly on `/dev/bus/usb/BBB/DDD` (via `janux` `vusb`), via `--fd <N>` / `$ORONIX_USB_FD`, or as a single-threaded async-URB `--vtty-daemon` (`cli/vtty_daemon.c`, `VTTY_MAGIC` `"TTY1"` v1) exposing virtual `/dev/ttyACM*` / `/dev/ttyUSB*` ports to Linux containers:
 
 ```bash
 # RFC 2217 TCP bridge (binds 127.0.0.1 by default; supports baud switching & DTR/RTS auto-reset)
@@ -82,6 +82,9 @@ esptool.py --port rfc2217://127.0.0.1:4000 --baud 921600 chip_id
 
 # Linux PTY bridge with stable symlink (for minicom, screen, picocom, pyserial)
 oronix-usb-serial --pty /tmp/ttyUSB0 --baud 115200 /dev/bus/usb/001/002
+
+# Single-threaded virtual TTY daemon (exposes /dev/ttyACM* / /dev/ttyUSB* via janux vtty)
+oronix-usb-serial --vtty-daemon /run/oronix/vtty
 
 # Or launch via oronix-usb -e (inherits kernel FD via $ORONIX_USB_FD)
 oronix-usb -e oronix-usb-serial --rfc2217 4000 /dev/bus/usb/001/002
@@ -118,7 +121,7 @@ Requires **Android 10+** (`API 29+`), Android USB Host (OTG) hardware support, a
 
 | Guide | Covers |
 | :--- | :--- |
-| [Security & Frozen Protocols](docs/security-and-protocol.md) | UID isolation, single-signer verification, policy ceiling, Binder IPC v1 & `VUSB_CTL_MAGIC` (`"USB1"`) wire specs |
+| [Security & Frozen Protocols](docs/security-and-protocol.md) | UID isolation, single-signer verification, policy ceiling, Binder IPC v1, `VUSB_CTL_MAGIC` (`"USB1"`), and `VTTY_MAGIC` (`"TTY1"`) wire specs |
 | [Building from Source](docs/building.md) | Gradle-free / NDK-free APK build, C11 CLI build/test, signing chain, 5 static & 7 binary gates, CI/Release |
 | [Contributor & AI Agent Guide](AGENTS.md) | Non-negotiable architectural redlines, repo layout, and contract sync workflow |
 | [Contributing](CONTRIBUTING.md) | Dual-licensing grant (`GPL-3.0-only` + commercial) and PR pre-flight checks |
@@ -130,15 +133,16 @@ Requires **Android 10+** (`API 29+`), Android USB Host (OTG) hardware support, a
 
 ## Building from Source
 
-Requires **JDK 11+** (JDK 21 recommended), **Android SDK** (`build-tools` + `android.jar`) for the APK, and a standard C11 compiler (`cc`) for the Linux CLI — **no Gradle and no Android NDK**.
+Requires **JDK 11+** (JDK 21 recommended), **Android SDK** (`build-tools` + `android.jar`) and an `aarch64-linux-musl` C compiler (`MUSL_CC`, or `PREBUILT_USB_TOOLS_ASSET`) for the APK, and a standard C11 compiler (`cc`) for host Linux CLI builds/tests — **no Gradle and no Android NDK**.
 
 ```bash
 ./tools/check-arch.sh          # 5-point static architecture & manifest hygiene gate
 make test                      # Standalone pure-JVM UsbBridgeLogicTest
-make test-cli                  # Build & test portable Linux CLI (SOCK_SEQPACKET + SCM_RIGHTS)
-make apk                       # Build, R8-shrink, sign & run 7-point gate -> build/oronix-usbbridge.apk
+make test-cli                  # Build & test C11 CLIs, multi-call binary & --vtty-daemon (4 suites)
+make usb-tools-asset           # Build static aarch64-linux-musl multi-call asset
+make apk                       # Build, R8-shrink, embed asset, sign & run 7-point gate -> build/oronix-usbbridge.apk
 make apk BUILD_TYPE=debug      # Build debug APK (d8 --debug, unshrunk)
-make check-sync                # Verify 4 Java contracts + jx_vusb_proto.h match ../../wmdroid
+make check-sync                # Verify 4 Java contracts + jx_vusb_proto.h & jx_vtty_proto.h match ../../wmdroid
 ```
 
 [Full build, signing & verification guide →](docs/building.md)
